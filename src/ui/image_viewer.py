@@ -9,7 +9,7 @@ import threading
 from collections import OrderedDict
 from dataclasses import dataclass
 
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QObject, QPoint, QRunnable, QSize, Qt, QThreadPool, Signal
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QPoint, QSize, Qt, QThreadPool, Signal
 from PySide6.QtGui import QGuiApplication, QImage, QImageReader, QPixmap
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
@@ -17,6 +17,7 @@ from ..errors import ToolError
 from ..logging_setup import get_logger
 from ..net.image import MAX_IMAGE_BYTES, ImageData, fetch_image
 from ..version import APP_NAME
+from .background import BackgroundTask, TaskSignals
 
 log = get_logger("image_viewer")
 MAX_PIXELS = 40_000_000                    # refuse decompression bombs
@@ -67,7 +68,7 @@ def cache_clear() -> None:
         _cache_bytes = 0
 
 
-class _Signals(QObject):
+class _Signals(TaskSignals):
     done = Signal(object)                  # LoadedImage
     failed = Signal(str, str)              # message, detail
 
@@ -80,7 +81,7 @@ class LoadedImage:
     error: str
 
 
-class ImageFetchTask(QRunnable):
+class ImageFetchTask(BackgroundTask):
     """Download and decode one image off the GUI thread."""
 
     def __init__(self, url: str, strict_host: bool = True, referer: str | None = None, fit: QSize | None = None):
@@ -102,7 +103,7 @@ class ImageFetchTask(QRunnable):
         if not self._cancel.is_set():
             self.signals.done.emit(LoadedImage(data, image, error))
 
-    def run(self):
+    def work(self) -> None:
         if self._cancel.is_set():
             return                                         # cancelled while still queued: never connect
         try:

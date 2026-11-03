@@ -1273,7 +1273,7 @@ def test_upload_done_inserts_urls_into_the_body(win, monkeypatch):
 
 
 def test_upload_dialog_starts_a_public_upload(win, monkeypatch, tmp_path):
-    from PySide6.QtCore import QRunnable
+    from src.ui.background import BackgroundTask
     from PySide6.QtWidgets import QFileDialog, QMessageBox
     from src.ui import main_window as mw
     from src.ui.tasks import _UploadSignals
@@ -1285,7 +1285,7 @@ def test_upload_dialog_starts_a_public_upload(win, monkeypatch, tmp_path):
                         staticmethod(lambda *a, **k: questions.append(a[2]) or QMessageBox.StandardButton.Yes))
     started = []
 
-    class FakeTask(QRunnable):
+    class FakeTask(BackgroundTask):
         def __init__(self, paths, host_key, strip_exif=False):
             super().__init__()
             self.signals = _UploadSignals()
@@ -1294,7 +1294,7 @@ def test_upload_dialog_starts_a_public_upload(win, monkeypatch, tmp_path):
         def cancel(self):
             pass
 
-        def run(self):
+        def work(self):
             pass
 
     monkeypatch.setattr(mw, "ImageUploadTask", FakeTask)
@@ -1344,12 +1344,12 @@ def test_money_counter_updates_while_typing_and_shows_the_final_estimate(win, bb
 
 
 def test_shorten_url_button_updates_the_original_url_field(win, monkeypatch):
-    from PySide6.QtCore import QRunnable
+    from src.ui.background import BackgroundTask
     from src.ui import main_window as mw
     from src.ui.tasks import _ShortenSignals
     started = []
 
-    class FakeTask(QRunnable):
+    class FakeTask(BackgroundTask):
         def __init__(self, key, url):
             super().__init__()
             self.signals = _ShortenSignals()
@@ -1358,7 +1358,7 @@ def test_shorten_url_button_updates_the_original_url_field(win, monkeypatch):
         def cancel(self):
             pass
 
-        def run(self):
+        def work(self):
             pass
 
     monkeypatch.setattr(mw, "ShortenTask", FakeTask)
@@ -1394,7 +1394,7 @@ def test_reload_article_needs_a_url_and_is_blocked_while_fetching(win, monkeypat
 
 
 def test_download_article_images_runs_the_zip_task(win, monkeypatch, tmp_path):
-    from PySide6.QtCore import QRunnable
+    from src.ui.background import BackgroundTask
     from PySide6.QtWidgets import QFileDialog, QMessageBox
     from src.ui import main_window as mw
     from src.ui.tasks import _ZipSignals
@@ -1403,7 +1403,7 @@ def test_download_article_images_runs_the_zip_task(win, monkeypatch, tmp_path):
     monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes))
     started = []
 
-    class FakeTask(QRunnable):
+    class FakeTask(BackgroundTask):
         def __init__(self, urls, target, referer):
             super().__init__()
             self.signals = _ZipSignals()
@@ -1412,7 +1412,7 @@ def test_download_article_images_runs_the_zip_task(win, monkeypatch, tmp_path):
         def cancel(self):
             pass
 
-        def run(self):
+        def work(self):
             pass
 
     monkeypatch.setattr(mw, "ArticleImagesZipTask", FakeTask)

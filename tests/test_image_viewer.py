@@ -112,13 +112,15 @@ def test_closing_the_viewer_cancels_the_download(qapp, monkeypatch):
 
 
 def test_inline_strip_loads_thumbnails_without_opening_a_window(qapp, monkeypatch):
-    from PySide6.QtCore import QObject, QRunnable, Signal
+    from PySide6.QtCore import Signal
 
-    class FakeSignals(QObject):
+    from src.ui.background import BackgroundTask, TaskSignals
+
+    class FakeSignals(TaskSignals):
         done = Signal(object)
         failed = Signal(str, str)
 
-    class FakeTask(QRunnable):
+    class FakeTask(BackgroundTask):
         def __init__(self, url, strict_host=True, referer=None, fit=None):
             super().__init__()
             self.url = url
@@ -128,7 +130,7 @@ def test_inline_strip_loads_thumbnails_without_opening_a_window(qapp, monkeypatc
         def cancel(self):
             pass
 
-        def run(self):
+        def work(self):
             image = QImage(32, 24, QImage.Format.Format_RGB32)
             image.fill(QColor("#3366cc"))
             self.signals.done.emit(image_viewer.LoadedImage(
