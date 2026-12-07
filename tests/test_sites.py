@@ -241,7 +241,9 @@ def test_bbs_origin_follows_the_web_terminal_host():
 
 
 def test_site_test_updates_status_without_blocking(win, monkeypatch):
-    monkeypatch.setattr(sites, "check_site", lambda _site: (True, "TCP 可連線"))
+    # SiteCheckTask calls check_site_detailed(); patching check_site let the test hit the real network.
+    monkeypatch.setattr(sites, "check_site_detailed",
+                        lambda _site: sites.SiteCheck(sites.SiteStage.TCP_OK, True, "TCP 可連線"))
     win.site_list.setCurrentRow(0)
     win.btn_site_test.click()
     from conftest import wait_until
