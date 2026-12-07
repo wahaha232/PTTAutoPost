@@ -167,3 +167,33 @@ def test_disguise_blocks_new_terminal_image_downloads(qapp, tmp_path, monkeypatc
     assert win.term_images_box.isHidden()
     win.set_disguise(False)
     db.close()
+
+
+def test_disguise_file_open_connects_and_shows_the_live_terminal(qapp, tmp_path, monkeypatch):
+    win, db = make_window(tmp_path, "disguise-open.db")
+    win.body.setPlainText("離線文章")
+    urls = []
+    monkeypatch.setattr(win, "_connect_bbs", lambda url: urls.append(url) or True)
+    assert not win.act_disguise_open.isEnabled()                   # normal mode uses the connect button
+
+    win.set_disguise(True)
+    assert win._central_stack.currentWidget() is win.disguise_view
+    file_menu = win._fake_menus[0]
+    assert win.act_disguise_open in file_menu.actions()
+    assert win.act_disguise_open.shortcut().toString() == "Ctrl+O"
+    assert win.act_disguise_open.isEnabled()
+
+    win.act_disguise_open.trigger()
+
+    assert urls == [win.url_box.currentText().strip()]
+    assert win._central_stack.currentWidget() is win.disguise_terminal
+    assert win.term.parent() is win.disguise_terminal
+
+    win._on_conn_state(State.CONNECTED)                            # online: Ctrl+O must reach PTT again
+    assert not win.act_disguise_open.isEnabled()
+    win._on_conn_state(State.DISCONNECTED)
+    assert win.act_disguise_open.isEnabled()
+
+    win.set_disguise(False)
+    assert not win.act_disguise_open.isEnabled()
+    db.close()

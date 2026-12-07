@@ -259,6 +259,14 @@ class MainWindow(QMainWindow):
         self.act_disguise.toggled.connect(self._disguise_toggled)
         self.addAction(self.act_disguise)
         view.addAction(self.act_disguise)
+        # Disguise mode hides the connect bar, so the fake Notepad "File > Open" connects instead.
+        # Only enabled while in disguise and disconnected, so Ctrl+O still reaches PTT once online.
+        self.act_disguise_open = QAction("開啟(O)…", self)
+        self.act_disguise_open.setShortcut(QKeySequence("Ctrl+O"))
+        self.act_disguise_open.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
+        self.act_disguise_open.setEnabled(False)
+        self.act_disguise_open.triggered.connect(self._disguise_connect)
+        self.addAction(self.act_disguise_open)
         self.act_fullscreen = QAction("全螢幕", self)
         self.act_fullscreen.setCheckable(True)
         self.act_fullscreen.setShortcut(QKeySequence("F11"))
@@ -312,6 +320,7 @@ class MainWindow(QMainWindow):
         if save:
             self.db.set_setting("ui.disguise", "1" if on else "0")
         self._sync_disguise_action(on)
+        self._sync_disguise_open()
         if on:
             self._close_image_viewer()
             self._hide_hover_preview()
@@ -434,6 +443,8 @@ class MainWindow(QMainWindow):
             action.setVisible(False)
         self.menuBar().setStyleSheet(DISGUISE_MENU_QSS)
         file_menu = self.menuBar().addMenu("檔案(F)")
+        file_menu.addAction(self.act_disguise_open)
+        file_menu.addSeparator()
         exit_action = file_menu.addAction("結束(X)")
         exit_action.triggered.connect(lambda: self.set_disguise(False))
         edit_menu = self.menuBar().addMenu("編輯(E)")
@@ -452,6 +463,19 @@ class MainWindow(QMainWindow):
         about_action = help_menu.addAction("關於記事本(A)")
         about_action.triggered.connect(self._show_notepad_about)
         self._fake_menus = [file_menu, edit_menu, format_menu, help_menu]
+
+    def _sync_disguise_open(self, state: State | None = None) -> None:
+        action = getattr(self, "act_disguise_open", None)
+        if action is not None:
+            state = self.session.client.state if state is None else state
+            action.setEnabled(getattr(self, "_disguise", False) and state is State.DISCONNECTED)
+
+    def _disguise_connect(self) -> None:
+        """File > Open in disguise mode: connect to the endpoint chosen in the normal window."""
+        if not getattr(self, "_disguise", False) or self.session.client.state is not State.DISCONNECTED:
+            return
+        if self._connect_bbs(self.url_box.currentText().strip() or DEFAULT_URL):
+            self._show_live_disguise()                  # type the account / password straight into PTT
 
     def _disguise_copy(self) -> None:
         if self._central_stack.currentWidget() is self.disguise_terminal:
@@ -1257,13 +1281,14 @@ class MainWindow(QMainWindow):
         palette_note = QLabel("只影響終端機；「永遠深色」固定黑底，「跟隨主題」在淺色主題使用淺色配色。")
         palette_note.setWordWrap(True)
         af.addRow(palette_note)
-        self.chk_disguise = QCheckBox("偽裝模式（記事本外觀；純文字唯讀，停用圖片與連結）")
+        self.chk_disguise = QCheckBox("偽裝模式（記事本外觀；照常用鍵盤瀏覽 PTT，停用圖片與連結）")
         self.chk_disguise.setChecked(self.db.get_setting("ui.disguise", "0") == "1")
         self.chk_disguise.toggled.connect(self._disguise_toggled)
         af.addRow("", self.chk_disguise)
         disguise_note = QLabel(
             "開啟後視窗會變成 Windows 記事本樣式，可直接用鍵盤瀏覽 PTT 與發文（PTT 原生按鍵）；"
-            "未連線時顯示已載入的文章內容。圖片與連結都不會開啟。"
+            "未連線時按 Ctrl+O（或「檔案 > 開啟」）連到目前選定的端點，再直接在畫面上輸入帳號密碼；"
+            "未連線且有已載入的文章時，先顯示文章內容。圖片與連結都不會開啟。"
             "按 Ctrl+Shift+D 或「檔案 > 結束」可回到正常模式。")
         disguise_note.setWordWrap(True)
         af.addRow(disguise_note)
@@ -1917,6 +1942,7 @@ class MainWindow(QMainWindow):
         c = st is State.CONNECTED
         self.btn_connect.setEnabled(st is State.DISCONNECTED)
         self.btn_disconnect.setEnabled(st is not State.DISCONNECTED)
+        self._sync_disguise_open(st)
         self.btn_login.setEnabled(c and not self._paste_active())
         if st is State.CONNECTED:
             self._record_connection(self.session.client.url)      # the endpoint actually reached (incl. SSH fallback)
