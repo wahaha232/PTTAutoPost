@@ -107,7 +107,7 @@ def endpoint_problem(url: str) -> str | None:
         return None
     if p.scheme == "telnet" and (port is None or 1 <= port <= 65535):
         return None
-    return "端點必須使用 wss://、telnet:// 或 ssh://（ws:// 僅限本機測試）。"
+    return "端點必須使用 wss://、telnet:// 或 ssh://（ws:// 僅限本機測試）。"  # nosemgrep: javascript.lang.security.detect-insecure-websocket.detect-insecure-websocket -- 只是 URL 判斷/錯誤訊息字串，ws:// 已限本機
 
 
 def origin_for(url: str) -> str:

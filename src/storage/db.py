@@ -132,11 +132,11 @@ class Database:
             with self.conn:
                 if draft_id is None:
                     cols = list(vals) + ["created_at", "updated_at"]
-                    cur = self.conn.execute(f"INSERT INTO drafts({','.join(cols)}) VALUES({','.join('?' * len(cols))})",
+                    cur = self.conn.execute(f"INSERT INTO drafts({','.join(cols)}) VALUES({','.join('?' * len(cols))})",  # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query -- 欄位名來自固定的 DRAFT_FIELDS，值以 ? 參數化
                                             [*vals.values(), ts, ts])
                     return int(cur.lastrowid)
                 sets = ",".join(f"{k}=?" for k in vals) + ",updated_at=?"
-                cur = self.conn.execute(f"UPDATE drafts SET {sets} WHERE id=?", [*vals.values(), ts, draft_id])
+                cur = self.conn.execute(f"UPDATE drafts SET {sets} WHERE id=?", [*vals.values(), ts, draft_id])  # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query -- 欄位名來自固定的 DRAFT_FIELDS，值以 ? 參數化
                 if cur.rowcount == 0:
                     raise StorageError("找不到要更新的草稿。")
                 return draft_id

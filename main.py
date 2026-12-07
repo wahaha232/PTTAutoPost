@@ -78,7 +78,7 @@ def probe() -> int:
     app = QApplication([])
     assert app is not None                              # keep the QApplication alive for the whole self-test
     s = PttSession()
-    url = next((a for a in sys.argv[1:] if a.startswith(("ws://", "wss://"))), DEFAULT_URL)
+    url = next((a for a in sys.argv[1:] if a.startswith(("ws://", "wss://"))), DEFAULT_URL)  # nosemgrep: javascript.lang.security.detect-insecure-websocket.detect-insecure-websocket -- 只是 URL 判斷/錯誤訊息字串，ws:// 已限本機
 
     def wait(cond, ms):
         loop, t, n = QEventLoop(), QTimer(), [0]
