@@ -14,6 +14,10 @@ try:
     import qt_themes as _qt_themes
 except ImportError:  # pragma: no cover - fallback when qt-themes is not installed
     _qt_themes = None
+if _qt_themes is not None and not callable(getattr(_qt_themes, "get_theme", None)):
+    # A leftover empty _internal/qt_themes folder (e.g. after a delta update) imports as a bare
+    # namespace package; fall back to the built-in palettes instead of crashing at startup.
+    _qt_themes = None
 
 CHOICES = (
     ("system", "跟隨系統"),

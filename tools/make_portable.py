@@ -117,6 +117,12 @@ def verify(onefile: bool = False):
     missing_docs = [name for name in DOCS + ("README.txt", "licenses/LGPL-3.0.txt") if not (PORTABLE / name).is_file()]
     layout = layout_report(PORTABLE, onefile)
     replaceable, platform_ok, tls_ok, unused = (layout["replaceable"], layout["platform"], layout["tls"], layout["unused"])
+    # qt-themes is optional at runtime (built-in fallback), so a build machine without it would
+    # silently ship without the theme palettes; refuse that.
+    themes_ok = onefile or any((PORTABLE / "_internal" / "qt_themes").rglob("*.*"))
+    if not themes_ok:
+        print("missing _internal/qt_themes data: pip install -r requirements.txt -c constraints-build.txt")
+    ok = ok and themes_ok
     print("selftest:", "OK" if ok else "FAIL", "| mode:", "onefile" if onefile else "onedir",
           "| corpus files:", len(leaked), "| missing docs:", len(missing_docs),
           "| replaceable Qt DLLs:", replaceable, "| qwindows:", platform_ok, "| tls plugins:", tls_ok,

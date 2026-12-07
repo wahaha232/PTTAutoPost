@@ -80,3 +80,20 @@ def test_open_source_qt_themes_are_available_and_accessible(qapp):
             assert theme.contrast_ratio(rgb(edge), rgb(t.window)) >= 3, (name, edge)
     theme.apply_theme(QApplication.instance(), "catppuccin_mocha")
     assert QApplication.instance().property("ptt_theme") == "catppuccin_mocha"
+
+
+def test_leftover_namespace_qt_themes_falls_back_instead_of_crashing(monkeypatch):
+    """An empty _internal/qt_themes folder left by a delta update imports without get_theme."""
+    import importlib
+    import sys
+    import types
+
+    import src.ui.theme as theme_mod
+
+    monkeypatch.setitem(sys.modules, "qt_themes", types.ModuleType("qt_themes"))
+    try:
+        reloaded = importlib.reload(theme_mod)
+        assert reloaded._qt_themes is None
+    finally:
+        monkeypatch.undo()
+        importlib.reload(theme_mod)
