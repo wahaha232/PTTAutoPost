@@ -1,8 +1,7 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
+  push:                     # every branch: build + test on each push (no release)
   pull_request:
     branches: [main]
 
