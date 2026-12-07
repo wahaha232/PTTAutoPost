@@ -3944,54 +3944,27 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(0, self._to_tray)
 
     # ================================================================== lifecycle
-    @staticmethod
-    def _disconnect_task_signals(task, names) -> None:
-        if task is None:
-            return
-        for name in names:
-            try:
-                getattr(task.signals, name).disconnect()
-            except (RuntimeError, TypeError):
-                pass
+    # every attribute that may hold a running background task (see _start_task)
+    _TASK_ATTRS = ("_task", "_update_check_task", "_update_download_task", "_shorten_task",
+                   "_site_check_task", "_zip_task", "_upload_task")
 
     def _cancel_background_tasks(self) -> None:
         """Stop touching widgets after destruction: cancel fetch sleeps and cut every signal."""
         self._close_image_viewer()
-        task = getattr(self, "_task", None)
-        if task is not None:
-            task.cancel()
-            self._disconnect_task_signals(task, ("done", "failed"))
-            self._task = None
-        self._disconnect_task_signals(getattr(self, "_update_check_task", None), ("done", "failed"))
-        update_task = getattr(self, "_update_check_task", None)
-        if update_task is not None and hasattr(update_task, "cancel"):
-            update_task.cancel()
-        self._update_check_task = None
-        download_task = getattr(self, "_update_download_task", None)
-        if download_task is not None:
-            download_task.cancel()
-            self._disconnect_task_signals(download_task, ("progress", "done", "failed"))
-        self._update_download_task = None
-        shorten_task = getattr(self, "_shorten_task", None)
-        if shorten_task is not None:
-            shorten_task.cancel()
-            self._disconnect_task_signals(shorten_task, ("done", "failed"))
-            self._shorten_task = None
-        site_task = getattr(self, "_site_check_task", None)
-        if site_task is not None and hasattr(site_task, "cancel"):
-            site_task.cancel()
-        self._disconnect_task_signals(site_task, ("done",))
-        self._site_check_task = None
-        zip_task = getattr(self, "_zip_task", None)
-        if zip_task is not None:
-            zip_task.cancel()
-            self._disconnect_task_signals(zip_task, ("progress", "done", "failed"))
-            self._zip_task = None
-        upload_task = getattr(self, "_upload_task", None)
-        if upload_task is not None:
-            upload_task.cancel()
-            self._disconnect_task_signals(upload_task, ("progress", "done", "failed"))
-            self._upload_task = None
+        for attr in self._TASK_ATTRS:
+            task = getattr(self, attr, None)
+            if task is None:
+                continue
+            if callable(getattr(task, "cancel", None)):
+                task.cancel()
+            for name in ("progress", "done", "failed"):
+                signal = getattr(getattr(task, "signals", None), name, None)
+                if signal is not None:
+                    try:
+                        signal.disconnect()
+                    except (RuntimeError, TypeError):
+                        pass
+            setattr(self, attr, None)
 
     def closeEvent(self, e):
         if (not self._quitting and self._tray is not None and self.chk_tray_close.isChecked()):

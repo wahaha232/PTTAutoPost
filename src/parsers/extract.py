@@ -306,12 +306,17 @@ def _noise_ident(el: Tag) -> str:
     return " ".join([" ".join(cls if isinstance(cls, list) else [str(cls or "")]), str(el.get("id") or "")])
 
 
+def _has_noise_ident(el: Tag) -> bool:
+    """class/id marks the element as navigation, ads, comments, etc."""
+    ident = _noise_ident(el)
+    return bool(ident.strip() and (NOISE_ATTR.search(ident) or NOISE_CAMEL.search(ident)))
+
+
 def _candidate_is_noise(el: Tag, page_text_len: int, lengths: dict[int, tuple[int, int]] | None = None) -> bool:
     """A candidate that the sanitizer would delete anyway must not protect itself."""
     if el.name in _STRIP_TAGS:
         return True
-    ident = _noise_ident(el)
-    if not ident.strip() or not (NOISE_ATTR.search(ident) or NOISE_CAMEL.search(ident)):
+    if not _has_noise_ident(el):
         return False
     return not (page_text_len > 300 and _text_len(el, lengths) > 0.6 * page_text_len)
 
@@ -357,8 +362,7 @@ def _strip_noise(root: Tag, protected: set[int] | None = None):
     for t in list(root.find_all(True)):
         if id(t) in protected or t.attrs is None or t.name in ("article", "main", "body", "html"):
             continue
-        ident = _noise_ident(t)
-        if ident.strip() and (NOISE_ATTR.search(ident) or NOISE_CAMEL.search(ident)):
+        if _has_noise_ident(t):
             scope = scope_len(t)
             own = _text_len(t, lengths)
             if scope > 300 and own > 0.6 * scope:
