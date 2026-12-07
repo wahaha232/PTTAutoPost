@@ -51,6 +51,8 @@ class DisguiseMixin:
         self._sync_disguise_action(on)
         self._sync_disguise_open()
         if on:
+            if hasattr(self, "toast"):
+                self.toast.hide()
             self._close_image_viewer()
             self._hide_hover_preview()
             self._clear_terminal_images()                # disguise mode must not keep downloading images

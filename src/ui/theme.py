@@ -555,8 +555,155 @@ def stylesheet(theme: Theme) -> str:
         background: {theme.base};
         color: {theme.text};
         border: 1px solid {theme.border};
-        border-radius: 4px;
-        padding: 4px 6px;
+        border-radius: 6px;
+        padding: 5px 8px;
+    }}
+    /* ---- Redesigned modern desktop chrome ---- */
+    QFrame#navRail {{
+        background: {surface};
+        border-right: 1px solid {theme.border};
+    }}
+    QLabel#navBrand {{
+        font-weight: 700;
+        color: {theme.text};
+    }}
+    QLabel#navVersion {{
+        color: {theme.muted};
+        background: {theme.alt};
+        border: 1px solid {theme.border};
+        border-radius: 10px;
+        padding: 1px 8px;
+        font-size: 11px;
+    }}
+    QFrame#navSeparator {{
+        background: {theme.border};
+        border: none;
+    }}
+    QPushButton#navItem {{
+        background: transparent;
+        color: {theme.muted};
+        border: none;
+        border-left: 3px solid transparent;
+        border-radius: 6px;
+        padding: 8px 10px;
+        text-align: left;
+        font-weight: 500;
+    }}
+    QPushButton#navItem:hover {{
+        background: {hover};
+        color: {theme.text};
+    }}
+    QPushButton#navItem:checked {{
+        background: {theme.base};
+        color: {theme.text};
+        border-left: 3px solid {theme.info};
+        font-weight: 600;
+    }}
+    QPushButton#navAction {{
+        background: transparent;
+        color: {theme.muted};
+        border: 1px solid transparent;
+        border-radius: 6px;
+        padding: 6px 10px;
+        text-align: left;
+        font-weight: 500;
+    }}
+    QPushButton#navAction:hover {{
+        background: {hover};
+        color: {theme.text};
+        border-color: {theme.border};
+    }}
+    QTabWidget#navContentTabs::pane {{
+        border: none;
+        background: {theme.window};
+        top: 0px;
+    }}
+    QFrame#topCommandBar, QFrame#bottomToolBar {{
+        background: {surface};
+        border: 1px solid {theme.border};
+        border-radius: 8px;
+    }}
+    QLabel[badge="ok"] {{
+        background: {theme.base};
+        color: {theme.success};
+        border: 1px solid {theme.success};
+        border-radius: 10px;
+        padding: 2px 9px;
+        font-weight: 600;
+    }}
+    QLabel[badge="warn"] {{
+        background: {theme.base};
+        color: {theme.warning};
+        border: 1px solid {theme.warning};
+        border-radius: 10px;
+        padding: 2px 9px;
+        font-weight: 600;
+    }}
+    QLabel[badge="err"] {{
+        background: {theme.base};
+        color: {theme.error};
+        border: 1px solid {theme.error};
+        border-radius: 10px;
+        padding: 2px 9px;
+        font-weight: 600;
+    }}
+    QLabel[badge="info"] {{
+        background: {theme.base};
+        color: {theme.info};
+        border: 1px solid {theme.info};
+        border-radius: 10px;
+        padding: 2px 9px;
+        font-weight: 600;
+    }}
+    QLabel[badge="muted"] {{
+        background: {theme.alt};
+        color: {theme.muted};
+        border: 1px solid {theme.border};
+        border-radius: 10px;
+        padding: 2px 9px;
+    }}
+    QFrame#sectionCard {{
+        background: {surface};
+        border: 1px solid {theme.border};
+        border-radius: 10px;
+    }}
+    QLabel#cardTitle {{
+        font-weight: 700;
+        color: {theme.text};
+    }}
+    QLabel#cardSubtitle {{
+        color: {theme.muted};
+    }}
+    QPushButton[variant="danger"] {{
+        background: {theme.alt};
+        color: {theme.error};
+        border: 1px solid {theme.border};
+        font-weight: 500;
+    }}
+    QPushButton[variant="danger"]:hover {{
+        background: {theme.error};
+        color: {theme.on_info};
+        border-color: {theme.error};
+    }}
+    QFrame#toastOverlay {{
+        background: {theme.base};
+        color: {theme.text};
+        border: 1px solid {theme.border};
+        border-left: 4px solid {theme.info};
+        border-radius: 8px;
+    }}
+    QFrame#toastOverlay[level="success"] {{
+        border-left: 4px solid {theme.success};
+    }}
+    QFrame#toastOverlay[level="warning"] {{
+        border-left: 4px solid {theme.warning};
+    }}
+    QFrame#toastOverlay[level="error"] {{
+        border-left: 4px solid {theme.error};
+    }}
+    QLabel#toastMessage {{
+        color: {theme.text};
+        background: transparent;
     }}
     """
 

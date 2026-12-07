@@ -9,5 +9,7 @@ Pillow==13.0.0
 certifi==2026.11.20
 idna==3.21
 qt-themes==0.4.1
+qtawesome==1.4.2
+qtpy==2.4.3
 pytest==9.1.1
 pyinstaller==6.22.2

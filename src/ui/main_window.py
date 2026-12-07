@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 
 from PySide6.QtCore import QEvent, QSize, QStandardPaths, Qt, QThreadPool, QTimer, QUrl
 from PySide6.QtGui import QAction, QCursor, QDesktopServices, QFont, QFontDatabase, QGuiApplication, QIcon, QKeySequence, QPixmap
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QFontComboBox, QFormLayout, QGridLayout, QGroupBox,
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QFontComboBox, QFormLayout, QFrame, QGridLayout, QGroupBox,
                                QHBoxLayout, QFileDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
                                QMenu, QPlainTextEdit, QPushButton, QProgressBar, QRadioButton, QScrollArea, QSizePolicy,
                                QSpinBox, QSplitter, QStackedWidget, QSystemTrayIcon, QTabWidget, QVBoxLayout,
@@ -33,7 +33,7 @@ from ..parsers.extract import ParseResult
 from ..paths import data_dir, resource_path
 from ..storage.db import MAX_SIGNATURES, Database
 from ..version import APP_NAME, BUILD_DATE, SPONSOR_MESSAGE, SPONSOR_TEXT, SPONSOR_URL, __version__
-from . import browser, mouse_map, theme
+from . import browser, icons, mouse_map, theme
 from .disguise import NotepadView
 from .icon import app_icon
 from .image_viewer import ImageHoverPreview, ImageViewer, InlineImageStrip
@@ -43,6 +43,7 @@ from .mw_tray import TrayMixin
 from .mw_update import UpdateMixin
 from .tasks import ArticleImagesZipTask, FetchTask, ImageUploadTask, ShortenTask
 from .terminal_widget import TerminalWidget
+from .widgets import NavTabWidget, SectionCard, ToastOverlay
 
 log = get_logger("ui")
 STATE_TEXT = {"found": "已取得", "missing": "未取得", "inferred": "推定（請確認）", "edited": "已修改", "manual": "手動輸入"}
@@ -169,12 +170,18 @@ class MainWindow(DisguiseMixin, UpdateMixin, SitesMixin, TrayMixin, QMainWindow)
         self._default_ui_font = QFont(QApplication.font())
         self._build_article_toggle_action()
         self._build_menu()
-        tabs = QTabWidget()
-        tabs.addTab(self._build_terminal_article_tab(), "終端機與文章")
-        tabs.addTab(self._build_sites_tab(), "站台")
-        tabs.addTab(self._build_drafts_tab(), "草稿")
-        tabs.addTab(self._build_settings_tab(), "設定")
+        tabs = NavTabWidget(self)
+        tabs.set_brand_icon(app_icon())
+        tabs.addTab(self._build_terminal_article_tab(), "終端機與文章", icons.NAV_TERMINAL)
+        tabs.addTab(self._build_sites_tab(), "站台", icons.NAV_SITES)
+        tabs.addTab(self._build_drafts_tab(), "草稿", icons.NAV_DRAFTS)
+        tabs.addTab(self._build_settings_tab(), "設定", icons.NAV_SETTINGS)
+        tabs.add_footer_action("切換深淺", icons.THEME, self._toggle_quick_theme, "快速切換淺色／深色主題")
+        tabs.add_footer_action("偽裝模式", icons.DISGUISE, lambda: self.set_disguise(not self._disguised), "切換記事本偽裝模式（Ctrl+Shift+D）")
+        tabs.add_footer_action("檢查更新", icons.UPDATE, lambda: self.check_updates(auto=False), "檢查 GitHub 最新版本")
+        tabs.currentChanged.connect(lambda _i: self._refresh_themed_icons())
         self.tabs = tabs
+        self.toast = ToastOverlay(self)
         self.disguise_view = NotepadView(self)
         self.disguise_terminal = QWidget(self)
         self.disguise_terminal.setStyleSheet("background: #ffffff;")
@@ -326,7 +333,15 @@ class MainWindow(DisguiseMixin, UpdateMixin, SitesMixin, TrayMixin, QMainWindow)
     def _build_terminal_tab(self) -> QWidget:
         w = QWidget()
         lay = QVBoxLayout(w)
+        lay.setContentsMargins(10, 10, 10, 8)
+        lay.setSpacing(8)
+        cmd_frame = QFrame(w)
+        cmd_frame.setObjectName("topCommandBar")
+        cmd_outer = QVBoxLayout(cmd_frame)
+        cmd_outer.setContentsMargins(10, 8, 10, 8)
+        cmd_outer.setSpacing(6)
         bar = QHBoxLayout()
+        bar.setSpacing(6)
         self.url_box = QComboBox()
         self.url_box.setEditable(True)
         self.url_box.setMinimumWidth(240)
@@ -353,16 +368,21 @@ class MainWindow(DisguiseMixin, UpdateMixin, SitesMixin, TrayMixin, QMainWindow)
                   self.btn_article_toggle):
             bar.addWidget(x)
         bar.addStretch(1)
-        lay.addLayout(bar)
+        cmd_outer.addLayout(bar)
         st = QHBoxLayout()
+        st.setSpacing(8)
         self.lbl_conn = QLabel()
+        self.lbl_conn.setProperty("badge", "muted")
         self.lbl_login = QLabel()
+        self.lbl_login.setProperty("badge", "muted")
         self.lbl_proxy = QLabel()
+        self.lbl_proxy.setProperty("badge", "muted")
         st.addWidget(self.lbl_conn)
         st.addWidget(self.lbl_login)
         st.addWidget(self.lbl_proxy)
         st.addStretch(1)
-        lay.addLayout(st)
+        cmd_outer.addLayout(st)
+        lay.addWidget(cmd_frame)
         fam = self.db.get_setting("terminal.font", "")
         try:
             px = min(96, max(6, int(self.db.get_setting("terminal.font_px", "17") or 17)))
@@ -405,7 +425,11 @@ class MainWindow(DisguiseMixin, UpdateMixin, SitesMixin, TrayMixin, QMainWindow)
         til.addWidget(self.term_images)
         self.term_images_box.setVisible(False)
         lay.addWidget(self.term_images_box)
-        fb = QHBoxLayout()
+        fb_frame = QFrame(w)
+        fb_frame.setObjectName("bottomToolBar")
+        fb = QHBoxLayout(fb_frame)
+        fb.setContentsMargins(10, 6, 10, 6)
+        fb.setSpacing(8)
         self.tb_font = QFontComboBox()
         self.tb_font.setCurrentFont(QFont(self.term.font_.family()))
         self.tb_font.setMaximumWidth(260)
@@ -427,7 +451,7 @@ class MainWindow(DisguiseMixin, UpdateMixin, SitesMixin, TrayMixin, QMainWindow)
                   self.tb_stretch, self.btn_ptt_reload):
             fb.addWidget(x)
         fb.addStretch(1)
-        lay.addLayout(fb)
+        lay.addWidget(fb_frame)
         self.keybar = QWidget()
         kb = QHBoxLayout(self.keybar)
         kb.setContentsMargins(0, 0, 0, 0)
@@ -1007,6 +1031,15 @@ class MainWindow(DisguiseMixin, UpdateMixin, SitesMixin, TrayMixin, QMainWindow)
     def _build_settings_tab(self) -> QWidget:
         w = QWidget()
         lay = QVBoxLayout(w)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(12)
+        self._settings_header_card = SectionCard(
+            "偏好設定",
+            "調整外觀主題、終端機字型與滑鼠行為、連線代理、更新與資料位置；所有變更會自動儲存在本機。",
+            icons.NAV_SETTINGS,
+            w,
+        )
+        lay.addWidget(self._settings_header_card)
         ap = QGroupBox("外觀")
         af = QFormLayout(ap)
         self.theme_combo = QComboBox()
@@ -1489,8 +1522,20 @@ class MainWindow(DisguiseMixin, UpdateMixin, SitesMixin, TrayMixin, QMainWindow)
         if ok:
             self._notice("已送出登入資訊，等待伺服器回應…")
 
+    @staticmethod
+    def _set_badge(lbl: QLabel, kind: str) -> None:
+        if lbl.property("badge") == kind:
+            return
+        lbl.setProperty("badge", kind)
+        lbl.style().unpolish(lbl)
+        lbl.style().polish(lbl)
+
     def _on_conn_state(self, st: State):
         self.lbl_conn.setText(f"連線：{st.value}")
+        self._set_badge(
+            self.lbl_conn,
+            "ok" if st is State.CONNECTED else ("warn" if st is State.CONNECTING else "muted"),
+        )
         c = st is State.CONNECTED
         self.btn_connect.setEnabled(st is State.DISCONNECTED)
         self.btn_disconnect.setEnabled(st is not State.DISCONNECTED)
@@ -1526,16 +1571,23 @@ class MainWindow(DisguiseMixin, UpdateMixin, SitesMixin, TrayMixin, QMainWindow)
     def _on_login_state(self, st: Login):
         self._update_input_lock()
         self.lbl_login.setText(f"登入：{st.value}")
+        self._set_badge(
+            self.lbl_login,
+            "ok" if st is Login.LOGGED_IN else ("warn" if st is Login.LOGGING_IN else "muted"),
+        )
         self._update_type_buttons()
         if st is Login.LOGGED_IN and hasattr(self, "term"):
             self._on_links_changed(self.term.links())
 
-    def _notice(self, msg: str):
+    def _notice(self, msg: str, level: str = "info"):
         self.statusBar().showMessage(msg, 20000)
+        toast = getattr(self, "toast", None)
+        if toast is not None and self.isVisible() and not getattr(self, "_disguised", False):
+            toast.show_message(msg, level=level)
 
     def _error(self, msg: str):
         """Critical error: status bar plus a dialog (removing msg_log must not hide failures)."""
-        self._notice(msg)
+        self._notice(msg, level="error")
         QMessageBox.warning(self, "錯誤", msg)
 
     # ------------------------------------------------------------------ theme
@@ -1632,6 +1684,40 @@ class MainWindow(DisguiseMixin, UpdateMixin, SitesMixin, TrayMixin, QMainWindow)
                 tcombo.blockSignals(False)
         if save:
             self.db.set_setting("ui.theme", choice)
+        self._refresh_themed_icons()
+
+    def _toggle_quick_theme(self) -> None:
+        nxt = "light" if self._theme_data.is_dark else "dark"
+        self._apply_theme(nxt, save=True)
+        self._notice(f"主題已切換為「{theme.CHOICE_LABELS.get(nxt, nxt)}」。", level="success")
+
+    def _refresh_themed_icons(self) -> None:
+        t = getattr(self, "_theme_data", None)
+        if t is None:
+            return
+        if hasattr(self, "tabs") and isinstance(self.tabs, NavTabWidget):
+            self.tabs.refresh_theme(t)
+        if hasattr(self, "toast"):
+            self.toast.set_theme(t)
+        for card_attr in ("_settings_header_card", "_drafts_header_card"):
+            card = getattr(self, card_attr, None)
+            if card is not None:
+                card.refresh_icon(t.info)
+        icon_bindings = (
+            ("btn_connect", icons.CONNECT, t.on_info),
+            ("btn_disconnect", icons.DISCONNECT, t.text),
+            ("btn_login", icons.LOGIN, t.on_info),
+            ("btn_article_toggle", icons.ARTICLE_PANEL, t.text),
+            ("btn_ptt_reload", icons.RELOAD, t.text),
+            ("btn_term_zip", icons.ZIP, t.text),
+            ("btn_open", icons.OPEN, t.on_info),
+            ("btn_delete", icons.DELETE, t.error),
+            ("btn_apply_settings", icons.SUCCESS, t.on_info),
+        )
+        for attr, icon_name, color in icon_bindings:
+            btn = getattr(self, attr, None)
+            if btn is not None:
+                btn.setIcon(icons.icon(icon_name, color=color, color_disabled=t.muted))
 
     def _on_terminal_palette_combo(self, _index: int) -> None:
         choice = self.terminal_palette_combo.currentData()
@@ -2703,16 +2789,30 @@ class MainWindow(DisguiseMixin, UpdateMixin, SitesMixin, TrayMixin, QMainWindow)
     def _build_drafts_tab(self) -> QWidget:
         w = QWidget()
         lay = QVBoxLayout(w)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(10)
+        self._drafts_header_card = SectionCard(
+            "草稿箱",
+            "管理已儲存的發文與回覆草稿，支援即時關鍵字搜尋與雙擊快速開啟。",
+            icons.NAV_DRAFTS,
+            w,
+        )
         row = QHBoxLayout()
+        row.setSpacing(8)
         self.search = QLineEdit()
         self.search.setPlaceholderText("搜尋標題、內文、心得、來源…")
+        self.search.setClearButtonEnabled(True)
         row.addWidget(self.search, 1)
         self.btn_open = QPushButton("開啟")
+        self.btn_open.setProperty("variant", "primary")
         self.btn_delete = QPushButton("刪除")
+        self.btn_delete.setProperty("variant", "danger")
         row.addWidget(self.btn_open)
         row.addWidget(self.btn_delete)
-        lay.addLayout(row)
+        self._drafts_header_card.body_layout.addLayout(row)
+        lay.addWidget(self._drafts_header_card)
         self.draft_list = QListWidget()
+        self.draft_list.setAlternatingRowColors(True)
         lay.addWidget(self.draft_list, 1)
         self._search_timer = QTimer(self)                  # one LIKE query after typing pauses, not one per key
         self._search_timer.setSingleShot(True)
