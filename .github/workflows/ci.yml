@@ -9,6 +9,10 @@ permissions:
   contents: read
 
 jobs:
+  # 資安檢查：推送時只報告（不擋編譯），發版時必須通過
+  security:
+    uses: ./.github/workflows/security.yml
+
   test:
     runs-on: windows-latest
     steps:
