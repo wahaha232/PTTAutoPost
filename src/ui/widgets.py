@@ -42,9 +42,9 @@ class NavTabWidget(QWidget):
         # ---- Left navigation rail ----
         self.nav_rail = QFrame(self)
         self.nav_rail.setObjectName("navRail")
-        self.nav_rail.setFixedWidth(156)
+        self.nav_rail.setFixedWidth(136)
         rail_lay = QVBoxLayout(self.nav_rail)
-        rail_lay.setContentsMargins(10, 14, 10, 12)
+        rail_lay.setContentsMargins(8, 12, 8, 10)
         rail_lay.setSpacing(4)
 
         # Brand header
