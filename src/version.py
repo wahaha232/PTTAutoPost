@@ -1,6 +1,6 @@
 """Single source of truth for the application version (bump it on every delivered change)."""
-__version__ = "0.8.38"
-BUILD_DATE = "2026/11/28"
+__version__ = "0.8.39"
+BUILD_DATE = "2026/12/07"
 APP_NAME = "PTT AutoPost"
 
 # Sponsorship: leave SPONSOR_URL empty to hide the whole block. Must be an http/https URL.
@@ -14,6 +14,13 @@ SPONSOR_MESSAGE = (
 
 # newest first; tests/test_version.py enforces: CHANGELOG[0] == (__version__, BUILD_DATE)
 CHANGELOG = [
+    ("0.8.39", "2026/12/07", [
+        "Disguise (Notepad) mode: File > Open (Ctrl+O) connects to the selected endpoint while offline, "
+        "so the board / article lists can be browsed with the arrow keys as usual (the connect bar was "
+        "hidden in disguise mode). Ctrl+O still reaches PTT once connected.",
+        "Background-task Qt objects are now released on the GUI thread, fixing a random access "
+        "violation when tasks finished during shutdown / test teardown.",
+    ]),
     ("0.8.38", "2026/11/28", [
         "Redesigned the UI using the open-source qt-themes (MIT) palettes with Qt Fusion style, "
         "modern rounded controls, primary action emphasis, and 10 theme choices (including GitHub "
