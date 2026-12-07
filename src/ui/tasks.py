@@ -9,7 +9,7 @@ import tempfile
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QRunnable, Signal
+from PySide6.QtCore import Signal
 
 from .. import sites, update
 from ..errors import ToolError
@@ -20,16 +20,17 @@ from ..net.shortener import shorten_url
 from ..net.upload import upload_images
 from ..parsers.extract import parse
 from ..parsers.fetch import fetch
+from .background import BackgroundTask, TaskSignals
 
 log = get_logger("ui.tasks")
 
 
-class _Signals(QObject):
+class _Signals(TaskSignals):
     done = Signal(object, object)    # Fetched, ParseResult
     failed = Signal(str, str)        # message, detail
 
 
-class FetchTask(QRunnable):
+class FetchTask(BackgroundTask):
     """Network + parsing off the GUI thread. Only plain data crosses back through signals."""
 
     def __init__(self, url: str, ignore_robots: bool):
@@ -42,7 +43,7 @@ class FetchTask(QRunnable):
         """Ask a running fetch to stop at the next safe point (sleep / chunk boundary)."""
         self._cancel.set()
 
-    def run(self):
+    def work(self) -> None:
         try:
             f = fetch(self.url, ignore_robots=self.ignore_robots, cancel=self._cancel)
             if self._cancel.is_set():                         # the window is closing: do not touch anything
@@ -58,12 +59,12 @@ class FetchTask(QRunnable):
                 self.signals.failed.emit("擷取時發生未預期的錯誤。", f"{type(e).__name__}: {e}")
 
 
-class _UpdateSignals(QObject):
+class _UpdateSignals(TaskSignals):
     done = Signal(object)             # update.Release
     failed = Signal(str)
 
 
-class UpdateCheckTask(QRunnable):
+class UpdateCheckTask(BackgroundTask):
     """GitHub API call off the GUI thread; never downloads in this task."""
 
     def __init__(self, token: str | None):
@@ -75,7 +76,7 @@ class UpdateCheckTask(QRunnable):
     def cancel(self) -> None:
         self._cancel.set()
 
-    def run(self):
+    def work(self) -> None:
         try:
             release = update.fetch_latest_release(self.token)
             if not self._cancel.is_set():
@@ -89,13 +90,13 @@ class UpdateCheckTask(QRunnable):
                 self.signals.failed.emit("檢查更新時發生未預期的錯誤。")
 
 
-class _DownloadSignals(QObject):
+class _DownloadSignals(TaskSignals):
     progress = Signal(int, int)
     done = Signal(object, object)     # update.DownloadResult, update.StagedUpdate | None
     failed = Signal(str)
 
 
-class UpdateDownloadTask(QRunnable):
+class UpdateDownloadTask(BackgroundTask):
     """Download, verify (digest + signature) and unpack one update asset off the GUI thread.
 
     Unzipping a full portable build takes seconds, so staging happens here too; the UI never
@@ -112,7 +113,7 @@ class UpdateDownloadTask(QRunnable):
     def cancel(self) -> None:
         self._cancel.set()
 
-    def run(self):
+    def work(self) -> None:
         try:
             result = update.download_verified(
                 self.asset, self.signature, self.version, token=self.token, cancel=self._cancel,
@@ -131,11 +132,11 @@ class UpdateDownloadTask(QRunnable):
                 self.signals.failed.emit("下載更新檔時發生未預期的錯誤。")
 
 
-class _SiteCheckSignals(QObject):
+class _SiteCheckSignals(TaskSignals):
     done = Signal(bool, str)
 
 
-class SiteCheckTask(QRunnable):
+class SiteCheckTask(BackgroundTask):
     """Read-only TCP reachability check; no login bytes are sent."""
 
     def __init__(self, site: dict):
@@ -147,7 +148,7 @@ class SiteCheckTask(QRunnable):
     def cancel(self) -> None:
         self._cancel.set()
 
-    def run(self):
+    def work(self) -> None:
         try:
             result = sites.check_site_detailed(self.site)
             ok, msg = result.ok, result.message
@@ -158,13 +159,13 @@ class SiteCheckTask(QRunnable):
             self.signals.done.emit(ok, msg)
 
 
-class _ZipSignals(QObject):
+class _ZipSignals(TaskSignals):
     progress = Signal(int, int)
     done = Signal(object)                  # image.ZipResult
     failed = Signal(str)
 
 
-class ArticleImagesZipTask(QRunnable):
+class ArticleImagesZipTask(BackgroundTask):
     """Download the article's original images into one ZIP off the GUI thread."""
 
     def __init__(self, urls: list[str], target: Path, referer: str):
@@ -176,7 +177,7 @@ class ArticleImagesZipTask(QRunnable):
     def cancel(self) -> None:
         self._cancel.set()
 
-    def run(self):
+    def work(self) -> None:
         try:
             result = download_images_zip(
                 self.urls, self.target, referer=self.referer, cancel=self._cancel,
@@ -192,13 +193,13 @@ class ArticleImagesZipTask(QRunnable):
                 self.signals.failed.emit(f"打包圖片時發生未預期的錯誤（{type(e).__name__}）。")
 
 
-class _UploadSignals(QObject):
+class _UploadSignals(TaskSignals):
     progress = Signal(int, int, str)
     done = Signal(object)                  # UploadBatch
     failed = Signal(str)
 
 
-class ImageUploadTask(QRunnable):
+class ImageUploadTask(BackgroundTask):
     """Upload selected local images to an anonymous public host, one at a time."""
 
     def __init__(self, paths: list[str], host_key: str, strip_exif: bool = False):
@@ -210,7 +211,7 @@ class ImageUploadTask(QRunnable):
     def cancel(self) -> None:
         self._cancel.set()
 
-    def run(self):
+    def work(self) -> None:
         temp = None
         try:
             paths, errors = self.paths, []
@@ -242,12 +243,12 @@ class ImageUploadTask(QRunnable):
                 temp.cleanup()
 
 
-class _ShortenSignals(QObject):
+class _ShortenSignals(TaskSignals):
     done = Signal(str)
     failed = Signal(str)
 
 
-class ShortenTask(QRunnable):
+class ShortenTask(BackgroundTask):
     """Shorten one URL off the UI thread; the caller updates fields only on success."""
 
     def __init__(self, service_key: str, url: str):
@@ -259,7 +260,7 @@ class ShortenTask(QRunnable):
     def cancel(self) -> None:
         self._cancel.set()
 
-    def run(self):
+    def work(self) -> None:
         try:
             short = shorten_url(self.service_key, self.url, cancel=self._cancel)
             if not self._cancel.is_set():
