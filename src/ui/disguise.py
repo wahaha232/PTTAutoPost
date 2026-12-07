@@ -54,9 +54,6 @@ class NotepadView(QWidget):
         lay.setContentsMargins(1, 1, 1, 1)
         lay.addWidget(self.editor)
 
-    def apply_notepad_font(self) -> None:
-        self.editor.setFont(notepad_font())
-
     def set_text(self, text: str) -> None:
         if self.editor.toPlainText() == text:
             return

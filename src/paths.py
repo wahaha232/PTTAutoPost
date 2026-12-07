@@ -51,7 +51,3 @@ def data_dir() -> Path:
 
 def logs_dir() -> Path:
     return _dir("logs")
-
-
-def config_dir() -> Path:
-    return _dir("config")

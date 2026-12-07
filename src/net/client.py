@@ -196,10 +196,6 @@ class PttClient(QObject):
         return t.socket if isinstance(t, TelnetTransport) else None
 
     # ----------------------------------------------------------------- control
-    def set_proxy(self, proxy: ProxyConfig) -> None:
-        """Use this proxy for the next BBS connection (WSS and Telnet).  SSH uses ssh.exe and ignores it."""
-        self.proxy = proxy
-
     def connect_to(self, url: str = DEFAULT_URL, proxy: ProxyConfig | None = None) -> None:
         if self.state is not State.DISCONNECTED:
             return

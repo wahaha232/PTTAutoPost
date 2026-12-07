@@ -28,11 +28,9 @@ from ..net.proxy import KINDS, ProxyConfig
 from ..terminal.detect import Kind
 from ..net.poster import PostTyper, Target, preflight
 from ..net.session import Login, PttSession
-from ..net.upload import HOSTS, UploadBatch, host_choices, upload_images as upload_image_files
+from ..net.upload import HOSTS, UploadBatch, host_choices
 from ..terminal import selection as termsel
-from ..parsers.extract import ParseResult, parse
-from ..net.image import download_images_zip
-from ..parsers.fetch import fetch
+from ..parsers.extract import ParseResult
 from ..paths import data_dir, resource_path
 from ..storage.db import MAX_SIGNATURES, Database
 from ..version import APP_NAME, BUILD_DATE, SPONSOR_MESSAGE, SPONSOR_TEXT, SPONSOR_URL, __version__

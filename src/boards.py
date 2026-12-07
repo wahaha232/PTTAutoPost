@@ -16,10 +16,6 @@ _NAMES = dict(PRESET_BOARDS)
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_\-]{0,11}")
 
 
-def valid_board(name: str) -> bool:
-    return bool(_ID.fullmatch(name or ""))
-
-
 def board_id(text: str) -> str:
     """Board id from combo text such as 'Gossiping（八卦）' or 'Gossiping'; '' when it is not a valid id."""
     t = (text or "").replace("★", "").strip()

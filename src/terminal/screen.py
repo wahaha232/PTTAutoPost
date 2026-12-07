@@ -54,12 +54,6 @@ class Screen:
     def contains(self, needle: str) -> bool:
         return any(needle in self.row_text(y) for y in range(self.rows))
 
-    def last_nonblank_row(self) -> int:
-        for y in range(self.rows - 1, -1, -1):
-            if self.row_text(y):
-                return y
-        return -1
-
     # ------------------------------------------------------------------ feeding
     def feed(self, data: bytes) -> None:
         self.bytes_fed += len(data)
