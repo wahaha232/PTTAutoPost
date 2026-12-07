@@ -1698,11 +1698,8 @@ class MainWindow(QMainWindow):
         if not auto:
             self._notice("正在向 GitHub 檢查更新…")
         self._update_token = update.github_token()
-        task = UpdateCheckTask(self._update_token)
-        task.signals.done.connect(self._on_update_release)
-        task.signals.failed.connect(self._on_update_error)
-        self._update_check_task = task
-        QThreadPool.globalInstance().start(task)
+        self._start_task("_update_check_task", UpdateCheckTask(self._update_token),
+                         done=self._on_update_release, failed=self._on_update_error)
 
     def _on_update_release(self, release: update.Release) -> None:
         self._set_update_busy(False)
@@ -1786,12 +1783,9 @@ class MainWindow(QMainWindow):
         if hasattr(self, "lbl_update_status"):
             self.lbl_update_status.setText(f"下載更新檔中… {asset.name}")
         self._notice(f"下載更新檔中… {asset.name}")
-        task = UpdateDownloadTask(asset, self._update_token, self._update_signature, self._update_version)
-        task.signals.progress.connect(self._on_update_progress)
-        task.signals.done.connect(self._on_update_downloaded)
-        task.signals.failed.connect(self._on_update_error)
-        self._update_download_task = task
-        QThreadPool.globalInstance().start(task)
+        self._start_task("_update_download_task",
+                         UpdateDownloadTask(asset, self._update_token, self._update_signature, self._update_version),
+                         progress=self._on_update_progress, done=self._on_update_downloaded, failed=self._on_update_error)
 
     def _on_update_progress(self, done: int, total: int) -> None:
         if hasattr(self, "update_progress"):
@@ -2495,12 +2489,8 @@ class MainWindow(QMainWindow):
         self.btn_zip.setEnabled(False)
         self.btn_term_zip.setEnabled(False)
         self._notice(f"打包下載 {len(urls)} 張原圖…")
-        task = ArticleImagesZipTask(urls, target, referer)
-        task.signals.progress.connect(self._zip_progress)
-        task.signals.done.connect(self._zip_done)
-        task.signals.failed.connect(self._zip_failed)
-        self._zip_task = task
-        QThreadPool.globalInstance().start(task)
+        self._start_task("_zip_task", ArticleImagesZipTask(urls, target, referer),
+                         progress=self._zip_progress, done=self._zip_done, failed=self._zip_failed)
 
     def _zip_progress(self, done: int, total: int) -> None:
         self._notice(f"打包下載文章圖片… {done}/{total}")
@@ -2561,12 +2551,8 @@ class MainWindow(QMainWindow):
         self._upload_draft_id = self.draft_id              # URLs go back only into the draft they were uploaded for
         self.btn_upload_image.setEnabled(False)
         self._notice(f"上傳 {len(paths)} 張圖片到 {host.label}…")
-        task = ImageUploadTask(paths, host_key, strip_exif=self.chk_strip_exif.isChecked())
-        task.signals.progress.connect(self._upload_progress)
-        task.signals.done.connect(self._upload_done)
-        task.signals.failed.connect(self._upload_failed)
-        self._upload_task = task
-        QThreadPool.globalInstance().start(task)
+        self._start_task("_upload_task", ImageUploadTask(paths, host_key, strip_exif=self.chk_strip_exif.isChecked()),
+                         progress=self._upload_progress, done=self._upload_done, failed=self._upload_failed)
 
     def _upload_progress(self, done: int, total: int, name: str) -> None:
         self._notice(f"上傳圖片… {done}/{total}（{name}）")
@@ -2626,11 +2612,8 @@ class MainWindow(QMainWindow):
         self.parse_status.setText("擷取中…（背景執行，可繼續操作）")
         self._parse_kind = "info"
         self._paint_parse_status()
-        task = FetchTask(url, self.chk_robots.isChecked())
-        task.signals.done.connect(self._fetch_done)
-        task.signals.failed.connect(self._fetch_failed)
-        self._task = task
-        QThreadPool.globalInstance().start(task)
+        self._start_task("_task", FetchTask(url, self.chk_robots.isChecked()),
+                         done=self._fetch_done, failed=self._fetch_failed)
 
     def _fetch_failed(self, msg: str, detail: str):
         self._task = None
@@ -3014,14 +2997,10 @@ class MainWindow(QMainWindow):
                 "對方可能記錄網址與 IP，短網址可能永久有效；含 token、個資或機密的網址請勿縮短。\n\n"
                 "確定要縮短並覆蓋原文網址欄位嗎？") != QMessageBox.StandardButton.Yes:
             return
-        task = ShortenTask(key, url)
         self._shorten_origin = (self.draft_id, self.w["url"].text())   # where the result may be written back
-        task.signals.done.connect(self._on_shortened)
-        task.signals.failed.connect(self._on_shorten_failed)
-        self._shorten_task = task
         self.btn_shorten.setEnabled(False)
         self.parse_status.setText(f"縮短網址中…（{svc.label}）")
-        QThreadPool.globalInstance().start(task)
+        self._start_task("_shorten_task", ShortenTask(key, url), done=self._on_shortened, failed=self._on_shorten_failed)
 
     def _on_shortened(self, short: str) -> None:
         self._shorten_task = None
@@ -3354,9 +3333,7 @@ class MainWindow(QMainWindow):
             return
         self.lbl_site_test.setText("測試連線中…")
         task = SiteCheckTask(site)
-        task.signals.done.connect(lambda ok, msg, t=task: self._on_site_checked(ok, msg, t))
-        self._site_check_task = task
-        QThreadPool.globalInstance().start(task)
+        self._start_task("_site_check_task", task, done=lambda ok, msg, t=task: self._on_site_checked(ok, msg, t))
 
     def _on_site_checked(self, ok: bool, msg: str, task=None) -> None:
         if task is not None and task is not self._site_check_task:
@@ -3947,6 +3924,13 @@ class MainWindow(QMainWindow):
     # every attribute that may hold a running background task (see _start_task)
     _TASK_ATTRS = ("_task", "_update_check_task", "_update_download_task", "_shorten_task",
                    "_site_check_task", "_zip_task", "_upload_task")
+
+    def _start_task(self, attr: str, task, **slots) -> None:
+        """Connect task.signals.<name> to each slot, remember it in `attr` (for cancel) and run it."""
+        for name, slot in slots.items():
+            getattr(task.signals, name).connect(slot)
+        setattr(self, attr, task)
+        QThreadPool.globalInstance().start(task)
 
     def _cancel_background_tasks(self) -> None:
         """Stop touching widgets after destruction: cancel fetch sleeps and cut every signal."""
