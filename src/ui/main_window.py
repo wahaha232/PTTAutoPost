@@ -10,15 +10,15 @@ from collections import deque
 from pathlib import Path
 from urllib.parse import urlparse
 
-from PySide6.QtCore import QByteArray, QEvent, QSize, QStandardPaths, Qt, QThreadPool, QTimer, QUrl
+from PySide6.QtCore import QEvent, QSize, QStandardPaths, Qt, QThreadPool, QTimer, QUrl
 from PySide6.QtGui import QAction, QCursor, QDesktopServices, QFont, QFontDatabase, QGuiApplication, QIcon, QKeySequence, QPixmap
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QFontComboBox, QFormLayout, QGridLayout, QGroupBox,
                                QHBoxLayout, QFileDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
                                QMenu, QPlainTextEdit, QPushButton, QProgressBar, QRadioButton, QScrollArea, QSizePolicy,
-                               QSpinBox, QSplitter, QStackedWidget, QStyle, QSystemTrayIcon, QTabWidget, QVBoxLayout,
+                               QSpinBox, QSplitter, QStackedWidget, QSystemTrayIcon, QTabWidget, QVBoxLayout,
                                QWidget)
 
-from .. import boards, compose, conn_history, pttmoney, sites, update
+from .. import boards, compose, conn_history, pttmoney, update
 from ..errors import ToolError
 from ..links import find_image_urls, is_auto_open_image_url, validate_http_url
 from ..logging_setup import get_logger
@@ -29,18 +29,20 @@ from ..terminal.detect import Kind
 from ..net.poster import PostTyper, Target, preflight
 from ..net.session import Login, PttSession
 from ..net.upload import HOSTS, UploadBatch, host_choices
-from ..terminal import selection as termsel
 from ..parsers.extract import ParseResult
 from ..paths import data_dir, resource_path
 from ..storage.db import MAX_SIGNATURES, Database
 from ..version import APP_NAME, BUILD_DATE, SPONSOR_MESSAGE, SPONSOR_TEXT, SPONSOR_URL, __version__
 from . import browser, mouse_map, theme
-from .disguise import DISGUISE_TITLE, NotepadView
-from .icon import app_icon, tray_icon
+from .disguise import NotepadView
+from .icon import app_icon
 from .image_viewer import ImageHoverPreview, ImageViewer, InlineImageStrip
+from .mw_disguise import DisguiseMixin
+from .mw_sites import SitesMixin
+from .mw_tray import TrayMixin
+from .mw_update import UpdateMixin
+from .tasks import ArticleImagesZipTask, FetchTask, ImageUploadTask, ShortenTask
 from .terminal_widget import TerminalWidget
-from .tasks import (ArticleImagesZipTask, FetchTask, ImageUploadTask, ShortenTask, SiteCheckTask,
-                    UpdateCheckTask, UpdateDownloadTask)
 
 log = get_logger("ui")
 STATE_TEXT = {"found": "已取得", "missing": "未取得", "inferred": "推定（請確認）", "edited": "已修改", "manual": "手動輸入"}
@@ -68,13 +70,6 @@ CURSOR_STYLES = (("outline", "外框方塊（預設）"), ("block", "半透明�
                  ("underline", "底線"), ("bar", "細直線"))
 FIELDS = ("post_title", "title", "site", "author", "published", "url")
 LABELS = {"post_title": "發文標題", "title": "新聞標題", "site": "媒體來源", "author": "記者／作者", "published": "發布時間", "url": "原文網址"}
-DISGUISE_MENU_QSS = """
-QMenuBar { background: #f0f0f0; color: #000000; }
-QMenuBar::item { background: transparent; color: #000000; }
-QMenuBar::item:selected { background: #cce8ff; color: #000000; }
-QMenu { background: #ffffff; color: #000000; border: 1px solid #b0b0b0; }
-QMenu::item:selected { background: #cce8ff; color: #000000; }
-"""
 
 
 
@@ -86,7 +81,7 @@ def _mono() -> QFont:
     return f
 
 
-class MainWindow(QMainWindow):
+class MainWindow(DisguiseMixin, UpdateMixin, SitesMixin, TrayMixin, QMainWindow):
     def __init__(self, db: Database, session: PttSession | None = None):
         super().__init__()
         self.db = db
@@ -291,215 +286,6 @@ class MainWindow(QMainWindow):
         self.act_sponsor.triggered.connect(self._open_sponsor)
         help_menu.addAction(self.act_sponsor)
         self._normal_menu_actions = [view.menuAction(), help_menu.menuAction()]
-
-    # ================================================================== disguise mode
-    def _disguise_toggled(self, on: bool) -> None:
-        self.set_disguise(bool(on))
-
-    def _sync_disguise_action(self, on: bool) -> None:
-        action = getattr(self, "act_disguise", None)
-        if action is not None:
-            action.blockSignals(True)
-            action.setChecked(on)
-            action.blockSignals(False)
-        checkbox = getattr(self, "chk_disguise", None)
-        if checkbox is not None:
-            checkbox.blockSignals(True)
-            checkbox.setChecked(on)
-            checkbox.blockSignals(False)
-
-    def set_disguise(self, on: bool, save: bool = True) -> None:
-        """Switch between the normal window and the interactive Notepad-style cover."""
-        on = bool(on)
-        if on == getattr(self, "_disguise", False):
-            self._sync_disguise_action(on)
-            return
-        self._disguise = on
-        if save:
-            self.db.set_setting("ui.disguise", "1" if on else "0")
-        self._sync_disguise_action(on)
-        self._sync_disguise_open()
-        if on:
-            self._close_image_viewer()
-            self._hide_hover_preview()
-            self._clear_terminal_images()                # disguise mode must not keep downloading images
-            self.term.set_notepad(True)                  # black text on white; keep the BBS keyboard live
-            self.term.set_links_enabled(False)           # links remain text, but hover/click do nothing
-            self._refresh_disguise_text()
-            self._show_disguise_page()
-            self.setWindowTitle(DISGUISE_TITLE)
-            self.setWindowIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_FileIcon))
-            self._status_was_visible = not self.statusBar().isHidden()
-            self.statusBar().hide()
-            self._show_disguise_menus()
-            for action in (getattr(self, "act_toggle_article", None), getattr(self, "act_fullscreen", None),
-                           getattr(self, "act_focus_terminal", None)):
-                if action is not None:
-                    action.setEnabled(False)
-            self._focus_disguise_page()
-        else:
-            self._restore_terminal_to_panel()
-            self.term.set_notepad(False)
-            self.term.set_links_enabled(True)
-            self._central_stack.setCurrentWidget(self.tabs)
-            self.setWindowTitle(getattr(self, "_normal_window_title", f"{APP_NAME} {__version__}"))
-            self.setWindowIcon(app_icon())
-            if getattr(self, "_status_was_visible", True):
-                self.statusBar().show()
-            self._hide_disguise_menus()
-            for action in (getattr(self, "act_toggle_article", None), getattr(self, "act_fullscreen", None),
-                           getattr(self, "act_focus_terminal", None)):
-                if action is not None:
-                    action.setEnabled(True)
-            self.term._relayout()
-            self.term.setFocus(Qt.FocusReason.ShortcutFocusReason)
-        if self._tray is not None:
-            if on:
-                self._tray.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_FileIcon))
-                self._tray.setToolTip(DISGUISE_TITLE)
-            else:
-                self._update_tray(self.session.client.state is State.CONNECTED)
-
-    def _article_disguise_text(self) -> str:
-        """The article as a plain text document: title, body, then personal notes."""
-        if not hasattr(self, "body"):
-            return ""
-        parts = []
-        title = self.w["post_title"].text().strip() if hasattr(self, "w") else ""
-        if title:
-            parts.append(title)
-        body = self.body.toPlainText().rstrip()
-        if body:
-            parts.append(body)
-        notes = self.notes.toPlainText().rstrip() if hasattr(self, "notes") else ""
-        if notes:
-            parts.append(notes)
-        return "\n\n".join(parts)
-
-    def _show_live_disguise(self) -> None:
-        """Show the real BBS screen as black-on-white text so browsing/posting keys still work."""
-        if self.term.parent() is not self.disguise_terminal:
-            self.term_holder.removeWidget(self.term)
-            self.disguise_terminal_layout.addWidget(self.term)
-        self._central_stack.setCurrentWidget(self.disguise_terminal)
-        self._align_terminal()
-        self.term._relayout()
-        if getattr(self, "_wrap_action", None) is not None:
-            self._wrap_action.setEnabled(False)
-        self.term.setFocus(Qt.FocusReason.ShortcutFocusReason)
-
-    def _show_article_disguise(self, text: str) -> None:
-        """Read-only plain text page used offline when an article is loaded but PTT is not connected."""
-        self._restore_terminal_to_panel()
-        self.disguise_view.set_text(text)
-        self._central_stack.setCurrentWidget(self.disguise_view)
-        if getattr(self, "_wrap_action", None) is not None:
-            self._wrap_action.setEnabled(True)
-        self.disguise_view.editor.setFocus(Qt.FocusReason.ShortcutFocusReason)
-
-    def _show_disguise_page(self) -> None:
-        if self.session.client.state is State.CONNECTED:
-            self._show_live_disguise()
-            return
-        article = self._article_disguise_text()
-        if article:
-            self._show_article_disguise(article)
-        elif termsel.screen_text(self.term.s.screen.grid).strip():
-            self._show_live_disguise()
-        else:
-            self._show_article_disguise("（目前沒有可顯示的文字）")
-
-    def _restore_terminal_to_panel(self) -> None:
-        if self.term.parent() is not self.disguise_terminal:
-            return
-        self.disguise_terminal_layout.removeWidget(self.term)
-        self.term_holder.addWidget(self.term, 0, 0)
-        self._align_terminal()
-        self.term._relayout()
-
-    def _focus_disguise_page(self) -> None:
-        current = self._central_stack.currentWidget()
-        if current is self.disguise_terminal:
-            self.term.setFocus(Qt.FocusReason.ShortcutFocusReason)
-        elif current is self.disguise_view:
-            self.disguise_view.editor.setFocus(Qt.FocusReason.ShortcutFocusReason)
-
-    def _refresh_disguise_text(self) -> None:
-        """Keep the offline article page ready; switch to the live screen once PTT is connected."""
-        if not getattr(self, "_disguise", False) or not hasattr(self, "disguise_view"):
-            return
-        article = self._article_disguise_text()
-        self.disguise_view.set_text(article or "（目前沒有可顯示的文字）")
-        if self._central_stack.currentWidget() is self.disguise_view:
-            if self.session.client.state is State.CONNECTED:
-                self._show_live_disguise()
-            elif not article and termsel.screen_text(self.term.s.screen.grid).strip():
-                self._show_live_disguise()
-
-    def _show_disguise_menus(self) -> None:
-        for action in self._normal_menu_actions:
-            action.setVisible(False)
-        self.menuBar().setStyleSheet(DISGUISE_MENU_QSS)
-        file_menu = self.menuBar().addMenu("檔案(F)")
-        file_menu.addAction(self.act_disguise_open)
-        file_menu.addSeparator()
-        exit_action = file_menu.addAction("結束(X)")
-        exit_action.triggered.connect(lambda: self.set_disguise(False))
-        edit_menu = self.menuBar().addMenu("編輯(E)")
-        copy_action = edit_menu.addAction("複製(C)")
-        copy_action.triggered.connect(self._disguise_copy)
-        select_action = edit_menu.addAction("全選(A)")
-        select_action.triggered.connect(self._disguise_select_all)
-        format_menu = self.menuBar().addMenu("格式(O)")
-        wrap_action = format_menu.addAction("自動換行(W)")
-        wrap_action.setCheckable(True)
-        wrap_action.setChecked(self.disguise_view.editor.lineWrapMode() == QPlainTextEdit.LineWrapMode.WidgetWidth)
-        wrap_action.setEnabled(self._central_stack.currentWidget() is self.disguise_view)
-        wrap_action.toggled.connect(self.disguise_view.set_word_wrap)
-        self._wrap_action = wrap_action
-        help_menu = self.menuBar().addMenu("說明(H)")
-        about_action = help_menu.addAction("關於記事本(A)")
-        about_action.triggered.connect(self._show_notepad_about)
-        self._fake_menus = [file_menu, edit_menu, format_menu, help_menu]
-
-    def _sync_disguise_open(self, state: State | None = None) -> None:
-        action = getattr(self, "act_disguise_open", None)
-        if action is not None:
-            state = self.session.client.state if state is None else state
-            action.setEnabled(getattr(self, "_disguise", False) and state is State.DISCONNECTED)
-
-    def _disguise_connect(self) -> None:
-        """File > Open in disguise mode: connect to the endpoint chosen in the normal window."""
-        if not getattr(self, "_disguise", False) or self.session.client.state is not State.DISCONNECTED:
-            return
-        if self._connect_bbs(self.url_box.currentText().strip() or DEFAULT_URL):
-            self._show_live_disguise()                  # type the account / password straight into PTT
-
-    def _disguise_copy(self) -> None:
-        if self._central_stack.currentWidget() is self.disguise_terminal:
-            self.term.copy_selection()
-        else:
-            self.disguise_view.editor.copy()
-
-    def _disguise_select_all(self) -> None:
-        if self._central_stack.currentWidget() is self.disguise_terminal:
-            self.term.select_all()
-        else:
-            self.disguise_view.editor.selectAll()
-
-    def _hide_disguise_menus(self) -> None:
-        bar = self.menuBar()
-        for menu in self._fake_menus:
-            bar.removeAction(menu.menuAction())
-            menu.deleteLater()
-        self._fake_menus = []
-        self._wrap_action = None
-        bar.setStyleSheet("")
-        for action in self._normal_menu_actions:
-            action.setVisible(True)
-
-    def _show_notepad_about(self) -> None:
-        QMessageBox.about(self, "記事本", "Microsoft Windows\n記事本\n\n此文字檔為唯讀。")
 
     def _set_fullscreen(self, on: bool) -> None:
         if getattr(self, "_disguise", False):
@@ -1678,232 +1464,6 @@ class MainWindow(QMainWindow):
         self.db.set_setting("pttlogin.path", self.pttlogin_path.text().strip())
         QMessageBox.information(self, "設定已套用", "設定已成功套用並儲存。")
         self._notice("設定已套用並儲存。")
-
-    def _set_update_busy(self, on: bool) -> None:
-        self._update_busy = bool(on)
-        for widget in (getattr(self, "btn_update_check", None), getattr(self, "act_check_update", None),
-                       getattr(self, "btn_update_force", None), getattr(self, "act_force_update", None)):
-            if widget is not None:
-                widget.setEnabled(not on)
-
-    def check_updates(self, auto: bool = False, force: bool = False) -> None:
-        if self._update_busy:
-            if not auto:
-                self._notice("已有更新檢查或下載進行中。")
-            return
-        self._update_auto, self._update_force, self._update_phase = auto, force, "check"
-        self._set_update_busy(True)
-        if hasattr(self, "lbl_update_status"):
-            self.lbl_update_status.setText("正在向 GitHub 檢查更新…")
-        if not auto:
-            self._notice("正在向 GitHub 檢查更新…")
-        self._update_token = update.github_token()
-        self._start_task("_update_check_task", UpdateCheckTask(self._update_token),
-                         done=self._on_update_release, failed=self._on_update_error)
-
-    def _on_update_release(self, release: update.Release) -> None:
-        self._set_update_busy(False)
-        auto, force = self._update_auto, self._update_force
-        self._update_auto = self._update_force = False
-        self._update_phase = ""
-        newer = update.is_newer(release.version, __version__)
-        forced_same = (force and update.parse_version(release.version) == update.parse_version(__version__))
-        if not newer and not forced_same:
-            if hasattr(self, "lbl_update_status"):
-                self.lbl_update_status.setText(f"已是最新版本（{__version__}）。")
-            self._notice(f"已是最新版本（{__version__}）。")
-            if not auto:
-                QMessageBox.information(self, "檢查更新", f"目前版本 {__version__}，已是最新版本。")
-            return
-        installed = update.is_installed()
-        asset = update.choose_asset(release.assets, installed)
-        if asset is None:
-            need = "setup.exe" if installed else "portable ZIP（或 7z）"
-            msg = (f"發現新版本 {release.version}，但 Release 沒有適合"
-                   f"{'安裝版' if installed else '攜帶版'}的更新檔（需要 {need}）。\n\n"
-                   f"請到 Release 頁面手動下載：\n{release.html_url or '(沒有頁面網址)'}")
-            if hasattr(self, "lbl_update_status"):
-                self.lbl_update_status.setText(f"發現 {release.version}，但找不到適合的更新檔。")
-            self._notice("找到新版本，但 Release 缺少適合此版本的更新檔。")
-            if not auto:
-                QMessageBox.information(self, "缺少更新檔", msg)
-            return
-        signature = update.signature_asset(release.assets, asset)
-        if signature is None or update.asset_version(asset.name) != release.version:
-            msg = (f"發現新版本 {release.version}，但更新檔 {asset.name} 沒有附上發布者簽章（.sig）"
-                   "或版本不符，程式不會自動下載。\n\n"
-                   f"請到 Release 頁面確認後手動下載：\n{release.html_url or '(沒有頁面網址)'}")
-            if hasattr(self, "lbl_update_status"):
-                self.lbl_update_status.setText(f"發現 {release.version}，但更新檔沒有簽章。")
-            self._notice("找到新版本，但更新檔沒有發布者簽章，已停止自動更新。")
-            if not auto:
-                QMessageBox.information(self, "更新檔沒有簽章", msg)
-            return
-        self._update_signature = signature
-        notes = release.notes.strip()
-        if len(notes) > 1200:
-            notes = notes[:1200] + "…"
-        size = f"{asset.size / 1024 / 1024:.1f} MB" if asset.size else "大小未知"
-        delta = update.is_delta_asset(asset)
-        auto_apply = delta or (not installed and asset.name.lower().endswith("-portable.zip")
-                               and update.can_apply_delta())
-        if installed:
-            target = "安裝版 setup.exe"
-        elif delta:
-            target = "增量更新檔（只含變更檔案）"
-        else:
-            target = "攜帶版完整壓縮檔"
-        if auto_apply:
-            how = ("下載並驗證後會自動關閉程式、備份舊檔、覆蓋程式檔案並重新啟動；"
-                   "config／logs／data 不會被覆蓋。Windows 無法覆蓋正在執行的程式，所以會自動重新啟動。")
-        else:
-            how = "下載後不會自動安裝或執行；完成後請關閉本程式，再依指示更新。"
-        msg = (f"目前版本 {__version__}，最新版本 {release.version}。\n\n"
-               f"更新檔（{target}）：{asset.name}（{size}）\n\n{notes}\n\n{how}\n\n要下載嗎？")
-        if hasattr(self, "lbl_update_status"):
-            self.lbl_update_status.setText(f"發現新版本 {release.version}，等待下載確認。")
-        self._notice(f"發現新版本 {release.version}。")
-        self._update_version = release.version
-        if QMessageBox.question(self, "發現更新", msg,
-                                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                                QMessageBox.StandardButton.Yes) != QMessageBox.StandardButton.Yes:
-            if hasattr(self, "lbl_update_status"):
-                self.lbl_update_status.setText(f"已取消下載 {release.version}。")
-            return
-        self._start_update_download(asset)
-
-    def _start_update_download(self, asset: update.Asset) -> None:
-        self._update_asset = asset
-        self._update_phase = "download"
-        self._set_update_busy(True)
-        if hasattr(self, "update_progress"):
-            self.update_progress.setRange(0, 0)
-            self.update_progress.setValue(0)
-            self.update_progress.setVisible(True)
-        if hasattr(self, "lbl_update_status"):
-            self.lbl_update_status.setText(f"下載更新檔中… {asset.name}")
-        self._notice(f"下載更新檔中… {asset.name}")
-        self._start_task("_update_download_task",
-                         UpdateDownloadTask(asset, self._update_token, self._update_signature, self._update_version),
-                         progress=self._on_update_progress, done=self._on_update_downloaded, failed=self._on_update_error)
-
-    def _on_update_progress(self, done: int, total: int) -> None:
-        if hasattr(self, "update_progress"):
-            if total:
-                self.update_progress.setRange(0, total)
-                self.update_progress.setValue(min(done, total))
-            else:
-                self.update_progress.setRange(0, 0)
-        if not hasattr(self, "lbl_update_status"):
-            return
-        mb = done / 1024 / 1024
-        text = f"{mb:.1f} / {total / 1024 / 1024:.1f} MB" if total else f"{mb:.1f} MB"
-        self.lbl_update_status.setText(f"下載更新檔中… {text}")
-
-    def _on_update_downloaded(self, result: update.DownloadResult,
-                              staged: update.StagedUpdate | None = None) -> None:
-        """Download, signature check and unpacking already happened in UpdateDownloadTask."""
-        self._set_update_busy(False)
-        self._update_phase = ""
-        if hasattr(self, "update_progress"):
-            self.update_progress.setVisible(False)
-        verified = ("已核對 GitHub 提供的 SHA-256 與發布者簽章"
-                    if result.verified else "GitHub 未提供 digest，未完成雜湊核對（僅完成下載）")
-        asset = self._update_asset
-        if staged is not None:
-            kind = "增量" if update.is_delta_asset(asset) else "完整"
-            if hasattr(self, "lbl_update_status"):
-                self.lbl_update_status.setText(f"{kind}更新已下載並驗證（{len(staged.files)} 個檔案）。")
-            if self._input_busy():
-                self._pending_update = staged
-                self._notice(f"{kind}更新已驗證；自動輸入或貼上結束後會詢問是否套用（不會中斷目前的輸入）。")
-                return
-            self._notice(f"{kind}更新已驗證，正在關閉程式、覆蓋舊版並自動重新啟動…")
-            self._apply_staged_update(staged)
-            return
-        if asset is not None and asset.name.lower().endswith("-setup.exe"):
-            how = "請關閉本程式，執行下載的 setup.exe。安裝程式會保留 config／logs／data。"
-        else:
-            how = ("請關閉本程式，將壓縮檔解壓縮覆蓋目前資料夾（保留 config／logs／data），"
-                   "或解壓到新的資料夾。")
-        if hasattr(self, "lbl_update_status"):
-            self.lbl_update_status.setText(f"更新檔已下載：{result.path.name}（{verified}）")
-        self._notice(f"更新檔已下載：{result.path}")
-        QMessageBox.information(self, "更新檔已下載",
-                                f"更新檔已下載：\n{result.path}\n\n{verified}。\n\n{how}\n\n"
-                                "程式不會自動執行下載檔。")
-
-    def _input_busy(self) -> bool:
-        """Typing or pasting into PTT: quitting now would leave the article half typed."""
-        return bool(self.typer.running or getattr(self.term, "pasting", False))
-
-    def _apply_staged_update(self, staged: update.StagedUpdate) -> None:
-        if not self._confirm_unsaved("套用更新並重新啟動"):
-            self._notice("已取消套用更新；暫存檔保留在 updates 資料夾。")
-            return
-        try:
-            update.apply_staged_update(staged)
-        except update.UpdateError as e:
-            QMessageBox.warning(self, "套用更新失敗", str(e))
-            return
-        self._dirty = False
-        self._quitting = True
-        self.close()
-        app = QApplication.instance()
-        if app is not None:
-            app.quit()                                # exit even if a tray/hidden window remains
-
-    def _maybe_apply_pending_update(self) -> None:
-        staged = self._pending_update
-        if staged is None or self._input_busy():
-            return
-        self._pending_update = None
-        if QMessageBox.question(self, "套用更新", f"{staged.version} 更新已下載並驗證，現在關閉程式套用並重新啟動嗎？",
-                                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                                QMessageBox.StandardButton.Yes) != QMessageBox.StandardButton.Yes:
-            self._notice("已延後套用更新；下次檢查更新時會重新下載。")
-            return
-        self._apply_staged_update(staged)
-
-    def _report_failed_update(self) -> None:
-        msg = update.take_apply_error()
-        if msg:
-            log.warning("previous update failed: %s", msg)
-            QMessageBox.warning(self, "上次更新失敗", "上次的更新沒有完成，已還原為原本的版本。\n\n" + msg[-800:])
-            return
-        removed = update.prune_old_updates()                  # keep only the current version's backup
-        if removed:
-            self._notice(f"已刪除 {len(removed)} 個舊版更新檔，只保留目前版本的備份。")
-
-    def _on_update_error(self, msg: str) -> None:
-        phase, auto = self._update_phase, self._update_auto
-        self._update_phase = ""
-        self._update_auto = self._update_force = False
-        self._set_update_busy(False)
-        if hasattr(self, "update_progress"):
-            self.update_progress.setVisible(False)
-        if hasattr(self, "lbl_update_status"):
-            self.lbl_update_status.setText("更新檢查或下載失敗。")
-        self._notice(msg)
-        if phase != "check" or not auto:
-            QMessageBox.warning(self, "更新失敗", msg)
-
-    def open_update_folder(self) -> None:
-        if getattr(self, "_disguise", False):
-            return
-        try:
-            folder = update.updates_dir()
-        except update.UpdateError as e:
-            QMessageBox.warning(self, "更新資料夾", str(e))
-            return
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
-        self._notice(f"已開啟更新資料夾：{folder}")
-
-    def open_manual_download(self) -> None:
-        if getattr(self, "_disguise", False):
-            return
-        QDesktopServices.openUrl(QUrl(update.RELEASES_PAGE))
-        self._notice(f"已在瀏覽器開啟 GitHub Releases：{update.RELEASES_PAGE}")
 
     def show_about(self) -> None:
         QMessageBox.about(
@@ -3140,243 +2700,6 @@ class MainWindow(QMainWindow):
         self._schedule_preview(False)
 
     # ================================================================== drafts
-    def _build_sites_tab(self) -> QWidget:
-        w = QWidget()
-        outer = QHBoxLayout(w)
-        left = QVBoxLayout()
-        left.addWidget(QLabel("站台書籤（預設清單為 2026-10-23 唯讀連線實測結果）"))
-        self.site_list = QListWidget()
-        self.site_list.currentRowChanged.connect(self._site_selected)
-        self.site_list.itemDoubleClicked.connect(lambda _i: self.connect_site())
-        left.addWidget(self.site_list, 1)
-        self.lbl_site_status = QLabel("")
-        self.lbl_site_status.setWordWrap(True)
-        left.addWidget(self.lbl_site_status)
-        hint = QLabel("WSS、Telnet 與 SSH 都可使用內建終端機連線。PTT／PTT2 的 WSS 若連線失敗，"
-                      "會自動改用相同站台的 SSH（反之亦然）。Telnet 是明文傳輸，請避免在公用網路輸入重要密碼。"
-                      "測試連線只建立 TCP 連線，不送出帳密或任何 BBS 指令。")
-        hint.setWordWrap(True)
-        left.addWidget(hint)
-        outer.addLayout(left, 1)
-
-        box = QGroupBox("站台資料")
-        form = QFormLayout(box)
-        self.site_name = QLineEdit()
-        self.site_protocol = QComboBox()
-        for key in sites.PROTOCOLS:
-            self.site_protocol.addItem(sites.PROTOCOL_LABELS[key], key)
-        self.site_host = QLineEdit()
-        self.site_host.setPlaceholderText("例如 ws.ptt.cc 或 bbs.example.edu.tw")
-        self.site_user = QLineEdit()
-        self.site_user.setPlaceholderText("SSH 帳號（預設 bbs）")
-        self.site_port = QSpinBox()
-        self.site_port.setRange(1, 65535)
-        self.site_port.setValue(443)
-        self.site_path = QLineEdit()
-        self.site_path.setPlaceholderText("WSS 路徑，例如 /bbs")
-        self.site_note = QLineEdit()
-        self.site_note.setPlaceholderText("備註（選填）")
-        form.addRow("名稱", self.site_name)
-        form.addRow("協定", self.site_protocol)
-        form.addRow("主機", self.site_host)
-        form.addRow("SSH 帳號", self.site_user)
-        form.addRow("連接埠", self.site_port)
-        form.addRow("路徑", self.site_path)
-        form.addRow("備註", self.site_note)
-        browse = QHBoxLayout()
-        self.btn_site_connect = QPushButton("連線此站台")
-        self.btn_site_test = QPushButton("測試連線")
-        self.btn_site_copy = QPushButton("複製位址")
-        for b in (self.btn_site_connect, self.btn_site_test, self.btn_site_copy):
-            browse.addWidget(b)
-        form.addRow(browse)
-        manage = QHBoxLayout()
-        self.btn_site_add = QPushButton("新增書籤")
-        self.btn_site_save = QPushButton("儲存變更")
-        self.btn_site_delete = QPushButton("刪除")
-        for b in (self.btn_site_add, self.btn_site_save, self.btn_site_delete):
-            manage.addWidget(b)
-        form.addRow(manage)
-        self.lbl_site_test = QLabel("")
-        self.lbl_site_test.setWordWrap(True)
-        form.addRow(self.lbl_site_test)
-        outer.addWidget(box, 1)
-
-        self.btn_site_connect.clicked.connect(self.connect_site)
-        self.btn_site_test.clicked.connect(self.test_site)
-        self.btn_site_copy.clicked.connect(self.copy_site)
-        self.btn_site_add.clicked.connect(self.add_site_bookmark)
-        self.btn_site_save.clicked.connect(self.save_site_bookmark)
-        self.btn_site_delete.clicked.connect(self.delete_site_bookmark)
-        self.site_protocol.currentIndexChanged.connect(lambda _i: self._sync_site_protocol_ui())
-        self._reload_sites()
-        self._sync_site_protocol_ui()
-        return w
-
-    def _reload_sites(self, select: int = 0) -> None:
-        items = self.db.site_bookmarks()
-        self.site_list.blockSignals(True)
-        self.site_list.clear()
-        for site in items:
-            label = sites.PROTOCOL_LABELS.get(site["protocol"], site["protocol"])
-            it = QListWidgetItem(f"{site['name']}  [{label}]\n{sites.site_address(site)}")
-            it.setData(Qt.ItemDataRole.UserRole, dict(site))
-            it.setToolTip(site.get("note", ""))
-            self.site_list.addItem(it)
-        self.site_list.blockSignals(False)
-        self.lbl_site_status.setText(f"共 {len(items)} 個站台書籤。")
-        if items:
-            self.site_list.setCurrentRow(max(0, min(select, len(items) - 1)))
-        else:
-            self._clear_site_form()
-
-    def _sync_site_protocol_ui(self) -> None:
-        ssh = self.site_protocol.currentData() == "ssh"
-        self.site_user.setEnabled(ssh)
-        if not ssh:
-            self.site_user.clear()
-
-    def _clear_site_form(self) -> None:
-        self.site_name.clear()
-        self.site_protocol.setCurrentIndex(0)
-        self.site_host.clear()
-        self.site_user.clear()
-        self.site_port.setValue(443)
-        self.site_path.setText("/bbs")
-        self.site_note.clear()
-
-    def _site_selected(self, row: int) -> None:
-        if row < 0:
-            return
-        site = self.site_list.item(row).data(Qt.ItemDataRole.UserRole)
-        if not isinstance(site, dict):
-            return
-        self.site_name.setText(site.get("name", ""))
-        idx = self.site_protocol.findData(site.get("protocol"))
-        self.site_protocol.setCurrentIndex(max(0, idx))
-        self.site_host.setText(site.get("host", ""))
-        self.site_user.setText(site.get("user", ""))
-        self.site_port.setValue(int(site.get("port") or 443))
-        self.site_path.setText(site.get("path", ""))
-        self.site_note.setText(site.get("note", ""))
-
-    def _site_from_form(self) -> dict:
-        return sites.normalize_site({
-            "name": self.site_name.text(), "protocol": self.site_protocol.currentData(),
-            "host": self.site_host.text(), "port": self.site_port.value(),
-            "path": self.site_path.text(), "note": self.site_note.text(),
-            "user": self.site_user.text(),
-        })
-
-    def _site_error(self, msg: str) -> None:
-        self.lbl_site_test.setText(f"錯誤：{msg}")
-        self._notice(msg)
-
-    def add_site_bookmark(self) -> None:
-        site = self._site_from_form()
-        err = sites.validate_site(site["name"], site["protocol"], site["host"], site["port"], site["path"], site["note"], site["user"])
-        if err:
-            self._site_error(err)
-            return
-        items = self.db.site_bookmarks()
-        if any(s["protocol"] == site["protocol"] and s["host"].lower() == site["host"].lower()
-               and int(s["port"]) == site["port"] for s in items):
-            self._site_error("已有相同協定、主機與連接埠的書籤。")
-            return
-        items.append(site)
-        self.db.save_site_bookmarks(items)
-        self._reload_sites(len(items) - 1)
-        self._notice(f"已新增站台書籤：{site['name']}。")
-
-    def save_site_bookmark(self) -> None:
-        row = self.site_list.currentRow()
-        if row < 0:
-            self._site_error("請先選擇要儲存的書籤。")
-            return
-        site = self._site_from_form()
-        err = sites.validate_site(site["name"], site["protocol"], site["host"], site["port"], site["path"], site["note"], site["user"])
-        if err:
-            self._site_error(err)
-            return
-        items = self.db.site_bookmarks()
-        items[row] = site
-        self.db.save_site_bookmarks(items)
-        self._reload_sites(row)
-        self._notice(f"已儲存站台書籤：{site['name']}。")
-
-    def delete_site_bookmark(self) -> None:
-        row = self.site_list.currentRow()
-        if row < 0:
-            self._site_error("請先選擇要刪除的書籤。")
-            return
-        site = self.db.site_bookmarks()[row]
-        if QMessageBox.question(self, "刪除站台書籤", f"確定刪除「{site['name']}」？") != QMessageBox.StandardButton.Yes:
-            return
-        items = self.db.site_bookmarks()
-        del items[row]
-        self.db.save_site_bookmarks(items)
-        self._reload_sites(max(0, row - 1))
-        self._notice(f"已刪除站台書籤：{site['name']}。")
-
-    def copy_site(self) -> None:
-        site = self._site_from_form()
-        address = sites.site_address(site)
-        QGuiApplication.clipboard().setText(address)
-        self.lbl_site_test.setText(f"已複製：{address}")
-        self._notice(f"已複製站台位址：{address}")
-
-    def test_site(self) -> None:
-        site = self._site_from_form()
-        err = sites.validate_site(site["name"], site["protocol"], site["host"], site["port"], site["path"], site["note"], site["user"])
-        if err:
-            self._site_error(err)
-            return
-        self.lbl_site_test.setText("測試連線中…")
-        task = SiteCheckTask(site)
-        self._start_task("_site_check_task", task, done=lambda ok, msg, t=task: self._on_site_checked(ok, msg, t))
-
-    def _on_site_checked(self, ok: bool, msg: str, task=None) -> None:
-        if task is not None and task is not self._site_check_task:
-            return                                          # an older test finished after a newer one started
-        self._site_check_task = None
-        self.lbl_site_test.setText(msg)
-        self._notice(msg)
-
-    def connect_site(self) -> None:
-        site = self._site_from_form()
-        err = sites.validate_site(site["name"], site["protocol"], site["host"], site["port"], site["path"], site["note"], site["user"])
-        if err:
-            self._site_error(err)
-            return
-        if site["protocol"] not in ("wss", "telnet", "ssh"):
-            self._site_error("此站台協定不受支援。")
-            return
-        if site["protocol"] == "telnet":
-            if QMessageBox.warning(
-                    self, "Telnet 明文傳輸警告",
-                    f"「{site['name']}」使用 Telnet，帳號、密碼與文章內容都會以明文在網路上傳輸，"
-                    "可能被同一網路上的他人攔截。\n\n建議改用 WSS（加密）站台；若仍要連線，"
-                    "請避免在公用網路輸入重要密碼。\n\n確定要以 Telnet 連線嗎？",
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                    QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
-                self._notice("已取消 Telnet 連線。")
-                self.lbl_site_test.setText("已取消：Telnet 為明文傳輸。")
-                return
-        url = sites.site_address(site)
-        self.url_box.setEditText(url)
-        if self.session.client.state is not State.DISCONNECTED:
-            self._pending_site_url = url
-            self.session.disconnect_()
-        else:
-            self._connect_bbs(url)
-        self.tabs.setCurrentIndex(0)
-        if site["protocol"] == "telnet":
-            self._notice(f"正在以 Telnet（明文）連線 {site['name']}：{url}；請勿在公用網路輸入重要密碼。")
-        elif site["protocol"] == "ssh":
-            self._notice(f"正在以 SSH（加密）連線 {site['name']}：{url}")
-        else:
-            self._notice(f"正在連線 {site['name']}：{url}")
-
     def _build_drafts_tab(self) -> QWidget:
         w = QWidget()
         lay = QVBoxLayout(w)
@@ -3804,35 +3127,6 @@ class MainWindow(QMainWindow):
         self._notice("已啟動 PTT 登入小幫手（獨立程式）。")
         return True
 
-    # ================================================================== window geometry / tray
-    def _init_geometry(self) -> None:
-        """Adapt to the device: restore the last geometry when it still fits, otherwise size to the screen;
-        never leave the window smaller than its content or larger than the available screen."""
-        raw = self.db.get_setting("window.geometry", "")
-        restored = bool(raw and self.restoreGeometry(QByteArray.fromBase64(raw.encode("ascii"))))
-        scr = QGuiApplication.primaryScreen()
-        if restored:
-            scr = QGuiApplication.screenAt(self.frameGeometry().center()) or scr
-        area = scr.availableGeometry() if scr else None
-        hint = self.minimumSizeHint()
-        w = self.width() if restored else 1280
-        h = self.height() if restored else 860
-        w, h = max(w, hint.width()), max(h, hint.height())
-        if area is not None:
-            w, h = min(w, int(area.width() * 0.98)), min(h, int(area.height() * 0.98))
-        self.resize(max(w, self.minimumWidth()), max(h, self.minimumHeight()))
-        if area is not None:
-            if restored:
-                x = min(max(self.x(), area.left()), area.right() - self.width() + 1)
-                y = min(max(self.y(), area.top()), area.bottom() - self.height() + 1)
-            else:
-                x, y = area.center().x() - self.width() // 2, area.center().y() - self.height() // 2
-            self.move(x, y)
-
-    def _save_geometry(self) -> None:
-        self.db.set_setting("window.geometry", bytes(self.saveGeometry().toBase64()).decode("ascii"))
-        self._save_article_panel_state()
-
     def showEvent(self, e):
         super().showEvent(e)
         if hasattr(self, "main_splitter"):
@@ -3843,67 +3137,6 @@ class MainWindow(QMainWindow):
             wh.screenChanged.connect(lambda _s: QTimer.singleShot(0, self.term._relayout))   # other monitor / DPI
         if self._tray is not None and not self.chk_tray_min.isChecked() and not self.chk_tray_close.isChecked():
             self._tray.setVisible(False)       # built before show(): it was visible only because the window was not yet
-
-    def _build_tray(self) -> None:
-        self._tray_ok = QSystemTrayIcon.isSystemTrayAvailable()
-        if not self._tray_ok:
-            return
-        t = QSystemTrayIcon(tray_icon(False), self)
-        menu = QMenu(self)
-        act_show = QAction("顯示主視窗", menu)
-        act_show.triggered.connect(self.restore_from_tray)
-        act_login = QAction("開啟 PTT 登入小幫手", menu)
-        act_login.triggered.connect(self.launch_pttlogin)
-        act_quit = QAction("離開", menu)
-        act_quit.triggered.connect(self.quit_app)
-        menu.addAction(act_show)
-        menu.addAction(act_login)
-        menu.addSeparator()
-        menu.addAction(act_quit)
-        t.setContextMenu(menu)
-        t.activated.connect(lambda r: self.restore_from_tray() if r in (QSystemTrayIcon.ActivationReason.Trigger,
-                                                                        QSystemTrayIcon.ActivationReason.DoubleClick) else None)
-        self._tray, self._tray_menu = t, menu
-        self._update_tray(False)
-        self._tray_settings_changed()
-
-    def _tray_settings_changed(self) -> None:
-        self.db.set_setting("tray.minimize", "1" if self.chk_tray_min.isChecked() else "0")
-        self.db.set_setting("tray.close", "1" if self.chk_tray_close.isChecked() else "0")
-        usable = self._tray is not None
-        for c in (self.chk_tray_min, self.chk_tray_close):
-            c.setEnabled(usable)
-        self.lbl_tray_note.setText("" if usable else "這個環境沒有系統匣，無法使用此功能。")
-        if usable:
-            self._tray.setVisible(self.chk_tray_min.isChecked() or self.chk_tray_close.isChecked() or not self.isVisible())
-
-    def _update_tray(self, connected: bool) -> None:
-        if self._tray is not None:
-            self._tray.setIcon(tray_icon(connected))
-            self._tray.setToolTip(f"{APP_NAME} {__version__}\n{'已連線' if connected else '未連線'}")
-
-    def _to_tray(self) -> None:
-        if self._tray is None:
-            return
-        self._close_image_viewer()
-        self._save_geometry()
-        self._tray.setVisible(True)
-        self.hide()
-        if not self._tray_hint_shown:
-            self._tray_hint_shown = True
-            self._tray.showMessage(APP_NAME, "程式仍在執行，點系統匣圖示可還原；按右鍵可選「離開」。",
-                                   QSystemTrayIcon.MessageIcon.Information, 4000)
-
-    def restore_from_tray(self) -> None:
-        self._was_minimized = False
-        self.showMaximized()                              # enlarging from the tray fills the screen
-        self.raise_()
-        self.activateWindow()
-        self._tray_settings_changed()
-
-    def quit_app(self) -> None:
-        self._quitting = True
-        self.close()
 
     def changeEvent(self, e):
         super().changeEvent(e)

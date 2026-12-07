@@ -1,0 +1,254 @@
+"""BBS site bookmarks tab: list, form, validation, TCP check and connect.
+
+Mixed into MainWindow; methods use the window's widgets and state through self.
+"""
+from __future__ import annotations
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtWidgets import (QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+                               QListWidgetItem, QMessageBox, QPushButton, QSpinBox, QVBoxLayout, QWidget)
+
+from .. import sites
+from ..net.client import State
+from .tasks import SiteCheckTask
+
+
+class SitesMixin:
+    # ================================================================== site bookmarks tab
+    def _build_sites_tab(self) -> QWidget:
+        w = QWidget()
+        outer = QHBoxLayout(w)
+        left = QVBoxLayout()
+        left.addWidget(QLabel("站台書籤（預設清單為 2026-10-23 唯讀連線實測結果）"))
+        self.site_list = QListWidget()
+        self.site_list.currentRowChanged.connect(self._site_selected)
+        self.site_list.itemDoubleClicked.connect(lambda _i: self.connect_site())
+        left.addWidget(self.site_list, 1)
+        self.lbl_site_status = QLabel("")
+        self.lbl_site_status.setWordWrap(True)
+        left.addWidget(self.lbl_site_status)
+        hint = QLabel("WSS、Telnet 與 SSH 都可使用內建終端機連線。PTT／PTT2 的 WSS 若連線失敗，"
+                      "會自動改用相同站台的 SSH（反之亦然）。Telnet 是明文傳輸，請避免在公用網路輸入重要密碼。"
+                      "測試連線只建立 TCP 連線，不送出帳密或任何 BBS 指令。")
+        hint.setWordWrap(True)
+        left.addWidget(hint)
+        outer.addLayout(left, 1)
+
+        box = QGroupBox("站台資料")
+        form = QFormLayout(box)
+        self.site_name = QLineEdit()
+        self.site_protocol = QComboBox()
+        for key in sites.PROTOCOLS:
+            self.site_protocol.addItem(sites.PROTOCOL_LABELS[key], key)
+        self.site_host = QLineEdit()
+        self.site_host.setPlaceholderText("例如 ws.ptt.cc 或 bbs.example.edu.tw")
+        self.site_user = QLineEdit()
+        self.site_user.setPlaceholderText("SSH 帳號（預設 bbs）")
+        self.site_port = QSpinBox()
+        self.site_port.setRange(1, 65535)
+        self.site_port.setValue(443)
+        self.site_path = QLineEdit()
+        self.site_path.setPlaceholderText("WSS 路徑，例如 /bbs")
+        self.site_note = QLineEdit()
+        self.site_note.setPlaceholderText("備註（選填）")
+        form.addRow("名稱", self.site_name)
+        form.addRow("協定", self.site_protocol)
+        form.addRow("主機", self.site_host)
+        form.addRow("SSH 帳號", self.site_user)
+        form.addRow("連接埠", self.site_port)
+        form.addRow("路徑", self.site_path)
+        form.addRow("備註", self.site_note)
+        browse = QHBoxLayout()
+        self.btn_site_connect = QPushButton("連線此站台")
+        self.btn_site_test = QPushButton("測試連線")
+        self.btn_site_copy = QPushButton("複製位址")
+        for b in (self.btn_site_connect, self.btn_site_test, self.btn_site_copy):
+            browse.addWidget(b)
+        form.addRow(browse)
+        manage = QHBoxLayout()
+        self.btn_site_add = QPushButton("新增書籤")
+        self.btn_site_save = QPushButton("儲存變更")
+        self.btn_site_delete = QPushButton("刪除")
+        for b in (self.btn_site_add, self.btn_site_save, self.btn_site_delete):
+            manage.addWidget(b)
+        form.addRow(manage)
+        self.lbl_site_test = QLabel("")
+        self.lbl_site_test.setWordWrap(True)
+        form.addRow(self.lbl_site_test)
+        outer.addWidget(box, 1)
+
+        self.btn_site_connect.clicked.connect(self.connect_site)
+        self.btn_site_test.clicked.connect(self.test_site)
+        self.btn_site_copy.clicked.connect(self.copy_site)
+        self.btn_site_add.clicked.connect(self.add_site_bookmark)
+        self.btn_site_save.clicked.connect(self.save_site_bookmark)
+        self.btn_site_delete.clicked.connect(self.delete_site_bookmark)
+        self.site_protocol.currentIndexChanged.connect(lambda _i: self._sync_site_protocol_ui())
+        self._reload_sites()
+        self._sync_site_protocol_ui()
+        return w
+
+    def _reload_sites(self, select: int = 0) -> None:
+        items = self.db.site_bookmarks()
+        self.site_list.blockSignals(True)
+        self.site_list.clear()
+        for site in items:
+            label = sites.PROTOCOL_LABELS.get(site["protocol"], site["protocol"])
+            it = QListWidgetItem(f"{site['name']}  [{label}]\n{sites.site_address(site)}")
+            it.setData(Qt.ItemDataRole.UserRole, dict(site))
+            it.setToolTip(site.get("note", ""))
+            self.site_list.addItem(it)
+        self.site_list.blockSignals(False)
+        self.lbl_site_status.setText(f"共 {len(items)} 個站台書籤。")
+        if items:
+            self.site_list.setCurrentRow(max(0, min(select, len(items) - 1)))
+        else:
+            self._clear_site_form()
+
+    def _sync_site_protocol_ui(self) -> None:
+        ssh = self.site_protocol.currentData() == "ssh"
+        self.site_user.setEnabled(ssh)
+        if not ssh:
+            self.site_user.clear()
+
+    def _clear_site_form(self) -> None:
+        self.site_name.clear()
+        self.site_protocol.setCurrentIndex(0)
+        self.site_host.clear()
+        self.site_user.clear()
+        self.site_port.setValue(443)
+        self.site_path.setText("/bbs")
+        self.site_note.clear()
+
+    def _site_selected(self, row: int) -> None:
+        if row < 0:
+            return
+        site = self.site_list.item(row).data(Qt.ItemDataRole.UserRole)
+        if not isinstance(site, dict):
+            return
+        self.site_name.setText(site.get("name", ""))
+        idx = self.site_protocol.findData(site.get("protocol"))
+        self.site_protocol.setCurrentIndex(max(0, idx))
+        self.site_host.setText(site.get("host", ""))
+        self.site_user.setText(site.get("user", ""))
+        self.site_port.setValue(int(site.get("port") or 443))
+        self.site_path.setText(site.get("path", ""))
+        self.site_note.setText(site.get("note", ""))
+
+    def _site_from_form(self) -> dict:
+        return sites.normalize_site({
+            "name": self.site_name.text(), "protocol": self.site_protocol.currentData(),
+            "host": self.site_host.text(), "port": self.site_port.value(),
+            "path": self.site_path.text(), "note": self.site_note.text(),
+            "user": self.site_user.text(),
+        })
+
+    def _site_error(self, msg: str) -> None:
+        self.lbl_site_test.setText(f"錯誤：{msg}")
+        self._notice(msg)
+
+    def add_site_bookmark(self) -> None:
+        site = self._site_from_form()
+        err = sites.validate_site(site["name"], site["protocol"], site["host"], site["port"], site["path"], site["note"], site["user"])
+        if err:
+            self._site_error(err)
+            return
+        items = self.db.site_bookmarks()
+        if any(s["protocol"] == site["protocol"] and s["host"].lower() == site["host"].lower()
+               and int(s["port"]) == site["port"] for s in items):
+            self._site_error("已有相同協定、主機與連接埠的書籤。")
+            return
+        items.append(site)
+        self.db.save_site_bookmarks(items)
+        self._reload_sites(len(items) - 1)
+        self._notice(f"已新增站台書籤：{site['name']}。")
+
+    def save_site_bookmark(self) -> None:
+        row = self.site_list.currentRow()
+        if row < 0:
+            self._site_error("請先選擇要儲存的書籤。")
+            return
+        site = self._site_from_form()
+        err = sites.validate_site(site["name"], site["protocol"], site["host"], site["port"], site["path"], site["note"], site["user"])
+        if err:
+            self._site_error(err)
+            return
+        items = self.db.site_bookmarks()
+        items[row] = site
+        self.db.save_site_bookmarks(items)
+        self._reload_sites(row)
+        self._notice(f"已儲存站台書籤：{site['name']}。")
+
+    def delete_site_bookmark(self) -> None:
+        row = self.site_list.currentRow()
+        if row < 0:
+            self._site_error("請先選擇要刪除的書籤。")
+            return
+        site = self.db.site_bookmarks()[row]
+        if QMessageBox.question(self, "刪除站台書籤", f"確定刪除「{site['name']}」？") != QMessageBox.StandardButton.Yes:
+            return
+        items = self.db.site_bookmarks()
+        del items[row]
+        self.db.save_site_bookmarks(items)
+        self._reload_sites(max(0, row - 1))
+        self._notice(f"已刪除站台書籤：{site['name']}。")
+
+    def copy_site(self) -> None:
+        site = self._site_from_form()
+        address = sites.site_address(site)
+        QGuiApplication.clipboard().setText(address)
+        self.lbl_site_test.setText(f"已複製：{address}")
+        self._notice(f"已複製站台位址：{address}")
+
+    def test_site(self) -> None:
+        site = self._site_from_form()
+        err = sites.validate_site(site["name"], site["protocol"], site["host"], site["port"], site["path"], site["note"], site["user"])
+        if err:
+            self._site_error(err)
+            return
+        self.lbl_site_test.setText("測試連線中…")
+        task = SiteCheckTask(site)
+        self._start_task("_site_check_task", task, done=lambda ok, msg, t=task: self._on_site_checked(ok, msg, t))
+
+    def _on_site_checked(self, ok: bool, msg: str, task=None) -> None:
+        if task is not None and task is not self._site_check_task:
+            return                                          # an older test finished after a newer one started
+        self._site_check_task = None
+        self.lbl_site_test.setText(msg)
+        self._notice(msg)
+
+    def connect_site(self) -> None:
+        site = self._site_from_form()
+        err = sites.validate_site(site["name"], site["protocol"], site["host"], site["port"], site["path"], site["note"], site["user"])
+        if err:
+            self._site_error(err)
+            return
+        if site["protocol"] not in ("wss", "telnet", "ssh"):
+            self._site_error("此站台協定不受支援。")
+            return
+        if site["protocol"] == "telnet":
+            if QMessageBox.warning(
+                    self, "Telnet 明文傳輸警告",
+                    f"「{site['name']}」使用 Telnet，帳號、密碼與文章內容都會以明文在網路上傳輸，"
+                    "可能被同一網路上的他人攔截。\n\n建議改用 WSS（加密）站台；若仍要連線，"
+                    "請避免在公用網路輸入重要密碼。\n\n確定要以 Telnet 連線嗎？",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                self._notice("已取消 Telnet 連線。")
+                self.lbl_site_test.setText("已取消：Telnet 為明文傳輸。")
+                return
+        url = sites.site_address(site)
+        self.url_box.setEditText(url)
+        if self.session.client.state is not State.DISCONNECTED:
+            self._pending_site_url = url
+            self.session.disconnect_()
+        else:
+            self._connect_bbs(url)
+        self.tabs.setCurrentIndex(0)
+        if site["protocol"] == "telnet":
+            self._notice(f"正在以 Telnet（明文）連線 {site['name']}：{url}；請勿在公用網路輸入重要密碼。")
+        elif site["protocol"] == "ssh":
+            self._notice(f"正在以 SSH（加密）連線 {site['name']}：{url}")
+        else:
+            self._notice(f"正在連線 {site['name']}：{url}")
