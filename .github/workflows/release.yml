@@ -1,0 +1,205 @@
+# 雲端編譯＋測試＋打包＋簽章＋發行（取代本機編譯 EXE）
+#
+# 觸發方式（只有 repo 擁有者能觸發；別人的 Pull Request 拿不到金鑰）：
+#   1. GitHub 網頁 → Actions → 「Build & Release」→ Run workflow
+#      - publish 不勾：只編譯＋測試＋打包＋（若有金鑰）簽章，產物放在 Artifacts（試跑用）
+#      - publish 勾選：通過資安關卡後建立 GitHub Release v<__version__>
+#   2. 推送版本標籤（git tag v0.8.40 && git push origin v0.8.40；標籤必須等於 src/version.py 的 __version__）
+#
+# 發行前須先調高 src/version.py 的 __version__ 與 CHANGELOG 並推送到 main。
+# 簽章私鑰放在 GitHub Actions Secret：PTTAUTOPOST_SIGNING_KEY_HEX（32-byte Ed25519 hex，對應 src/signing.py 公鑰）。
+
+name: Build & Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "通過後發佈 GitHub Release（不勾＝只試跑）"
+        type: boolean
+        default: false
+      notes:
+        description: "更新內容（Release 說明；留空自動帶入 CHANGELOG）"
+        type: string
+        default: ""
+  push:
+    tags:
+      - "v*"
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  # 資安檢查：試跑時只報告，發版時必須通過
+  security:
+    if: github.actor == github.repository_owner
+    uses: ./.github/workflows/security.yml
+
+  release:
+    needs: security
+    if: ${{ !cancelled() && github.actor == github.repository_owner }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: 資安關卡（發版必須通過資安檢查）
+        if: (github.ref_type == 'tag' || inputs.publish) && needs.security.result != 'success'
+        shell: bash
+        run: |
+          echo "::error::資安檢查未通過（結果：${{ needs.security.result }}），停止發版。請看 Security Scan 摘要與 security-reports。"
+          exit 1
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: 讀取版本與檢查標籤
+        id: ver
+        shell: bash
+        run: |
+          VERSION=$(python -X utf8 -c "from src.version import __version__; print(__version__)")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
+          echo "版本：$VERSION（commit $(git rev-parse --short HEAD)）"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "v$VERSION" ]; then
+            echo "::error::標籤 ${GITHUB_REF_NAME} 與 src/version.py 的 __version__ ($VERSION) 不一致"
+            exit 1
+          fi
+
+      - name: 發行前檢查（Release 不可已存在）
+        if: github.ref_type == 'tag' || inputs.publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${{ steps.ver.outputs.tag }}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::Release ${{ steps.ver.outputs.tag }} 已存在，請先調高 src/version.py 的 __version__"
+            exit 1
+          fi
+
+      - name: 安裝相依套件
+        shell: bash
+        run: python -m pip install -r requirements.txt -c constraints-build.txt
+
+      - name: 執行自我測試與單元測試
+        shell: bash
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -X utf8 main.py --selftest
+          python -X utf8 -m pytest -q
+
+      - name: 建置並驗證可攜版（PyInstaller）
+        shell: bash
+        run: python -X utf8 tools/make_portable.py --build --assemble --verify --archive
+
+      - name: 製作差異更新包（Delta ZIP）
+        id: delta
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="${{ steps.ver.outputs.version }}"
+          PREV_TAG=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases -L 5 --json tagName --jq "[.[] | select(.tagName != \"v$VERSION\")][0].tagName // \"\"")
+          if [ -z "$PREV_TAG" ]; then
+            echo "找不到上一版 Release，略過差異更新包。"
+            exit 0
+          fi
+          PREV_VER="${PREV_TAG#v}"
+          PREV_ZIP="$RUNNER_TEMP/PTTAutoPost-${PREV_VER}-portable.zip"
+          PREV_DIR="$RUNNER_TEMP/prev-extract"
+          mkdir -p "$PREV_DIR"
+          if gh release download "$PREV_TAG" --repo "$GITHUB_REPOSITORY" --pattern "PTTAutoPost-${PREV_VER}-portable.zip" --dir "$RUNNER_TEMP"; then
+            python -X utf8 -c "import zipfile, sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$PREV_ZIP" "$PREV_DIR"
+            BASE_FOLDER="$PREV_DIR/PTTAutoPost-${PREV_VER}-portable"
+            if [ -d "$BASE_FOLDER" ]; then
+              python -X utf8 tools/make_update_bundle.py --new "dist/PTTAutoPost-${VERSION}-portable" --base "$BASE_FOLDER"
+              echo "delta_zip=dist/PTTAutoPost-${VERSION}-delta-${PREV_VER}.zip" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "上一版 ($PREV_TAG) 沒有 portable.zip，略過差異更新包。"
+          fi
+
+      - name: 簽章發版產物（Ed25519）
+        id: sign
+        shell: bash
+        env:
+          SIGNING_KEY_HEX: ${{ secrets.PTTAUTOPOST_SIGNING_KEY_HEX }}
+        run: |
+          VERSION="${{ steps.ver.outputs.version }}"
+          PORTABLE_ZIP="dist/PTTAutoPost-${VERSION}-portable.zip"
+          DELTA_ZIP="${{ steps.delta.outputs.delta_zip }}"
+          FILES=("$PORTABLE_ZIP")
+          if [ -n "$DELTA_ZIP" ] && [ -f "$DELTA_ZIP" ]; then
+            FILES+=("$DELTA_ZIP")
+          fi
+
+          if [ -z "$SIGNING_KEY_HEX" ]; then
+            if [ "${GITHUB_REF_TYPE}" = "tag" ] || [ "${{ inputs.publish }}" = "true" ]; then
+              echo "::error::缺少 Secret PTTAUTOPOST_SIGNING_KEY_HEX，無法簽章並發佈正式版"
+              exit 1
+            fi
+            echo "未設定 PTTAUTOPOST_SIGNING_KEY_HEX，試跑模式略過簽章。"
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          KEY_FILE="$RUNNER_TEMP/pttautopost-update-ed25519.key"
+          printf '%s\n' "$SIGNING_KEY_HEX" > "$KEY_FILE"
+          python -X utf8 tools/sign_release.py sign --key "$KEY_FILE" "${FILES[@]}"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+
+      - name: 整理上傳產物
+        shell: bash
+        run: |
+          VERSION="${{ steps.ver.outputs.version }}"
+          mkdir -p dist/release-assets
+          cp "dist/PTTAutoPost-${VERSION}-portable.zip" dist/release-assets/
+          [ -f "dist/PTTAutoPost-${VERSION}-portable.zip.sig" ] && cp "dist/PTTAutoPost-${VERSION}-portable.zip.sig" dist/release-assets/
+          if [ -n "${{ steps.delta.outputs.delta_zip }}" ] && [ -f "${{ steps.delta.outputs.delta_zip }}" ]; then
+            cp "${{ steps.delta.outputs.delta_zip }}" dist/release-assets/
+            [ -f "${{ steps.delta.outputs.delta_zip }}.sig" ] && cp "${{ steps.delta.outputs.delta_zip }}.sig" dist/release-assets/
+          fi
+          ls -lh dist/release-assets/
+
+      - name: 上傳編譯產物（Artifacts）
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: PTTAutoPost-${{ steps.ver.outputs.tag }}
+          path: dist/release-assets/
+          retention-days: 14
+
+      - name: 建立 GitHub Release
+        if: github.ref_type == 'tag' || inputs.publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          VERSION="${{ steps.ver.outputs.version }}"
+          TAG="${{ steps.ver.outputs.tag }}"
+          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
+          if [ -n "$NOTES" ]; then
+            printf '%s\n' "$NOTES" > "$NOTES_FILE"
+          else
+            python -X utf8 -c "from src.version import CHANGELOG; print('\n'.join('- ' + x for x in CHANGELOG[0][2]))" > "$NOTES_FILE"
+          fi
+          gh release create "$TAG" dist/release-assets/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "PTT AutoPost $VERSION" \
+            --notes-file "$NOTES_FILE"
+          echo "已發佈 $TAG"
+
+      - name: 清除暫存簽章金鑰
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/pttautopost-update-ed25519.key"

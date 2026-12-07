@@ -1,5 +1,5 @@
 """Single source of truth for the application version (bump it on every delivered change)."""
-__version__ = "0.8.39"
+__version__ = "0.8.40"
 BUILD_DATE = "2026/12/07"
 APP_NAME = "PTT AutoPost"
 
@@ -15,6 +15,12 @@ SPONSOR_MESSAGE = (
 # newest first; tests/test_version.py enforces: CHANGELOG[0] == (__version__, BUILD_DATE)
 # Only recent versions are kept here; older history: git log / GitHub Releases.
 CHANGELOG = [
+    ("0.8.40", "2026/12/07", [
+        "Security dependency updates: upgraded Pillow to 13.0.0 and pinned certifi >= 2026.10.18 "
+        "and idna >= 3.15 so GitHub Actions Security Scan passes with zero high-risk findings.",
+        "Added GitHub Actions cloud build, signing, and release workflow (.github/workflows/release.yml) "
+        "gated by Security Scan.",
+    ]),
     ("0.8.39", "2026/12/07", [
         "Disguise (Notepad) mode: File > Open (Ctrl+O) connects to the selected endpoint while offline, "
         "so the board / article lists can be browsed with the arrow keys as usual (the connect bar was "
