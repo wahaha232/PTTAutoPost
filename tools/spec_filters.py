@@ -64,6 +64,9 @@ def keep_entry(entry) -> bool:
         return base in KEEP_IMAGE_PLUGINS
     if name.startswith("PySide6/translations/"):
         return base in KEEP_TRANSLATIONS
+    # Keep only RemixIcon font + charmap from qtawesome (~0.46 MB instead of ~6 MB).
+    if name.startswith("qtawesome/fonts/"):
+        return base.startswith("remixicon-")
     return not any(name.startswith(prefix) for prefix in REMOVE_PREFIXES)
 
 

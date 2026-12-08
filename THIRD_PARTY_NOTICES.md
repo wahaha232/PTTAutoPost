@@ -12,8 +12,10 @@
 | beautifulsoup4 | 4.15.0 | MIT | HTML 解析 |
 | lxml | 6.1.1 | BSD-3-Clause | HTML／XML 解析 |
 | charset-normalizer | 3.4.9 | MIT | 編碼偵測 |
-| Pillow | 12.3.0 | HPND | 上傳前移除圖片中繼資料 |
+| Pillow | 13.0.0 | HPND | 上傳前移除圖片中繼資料 |
 | qt-themes | 0.4.1 | MIT | 介面開源配色主題 |
+| qtawesome（含 RemixIcon 2.5.0） | 1.4.2 | MIT（RemixIcon 為 Apache-2.0） | 介面向量字型圖示 |
+| QtPy | 2.4.3 | MIT | qtawesome 使用的 Qt 抽象層 |
 | Python | 3.12 | PSF License 2.0 | 執行環境 |
 | PyInstaller | 6.22.2 | GPL-2.0-or-later，含 bootloader exception | 打包工具（bootloader 隨執行檔散布） |
 
