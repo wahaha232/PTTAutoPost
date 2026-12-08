@@ -1,6 +1,6 @@
 """Single source of truth for the application version (bump it on every delivered change)."""
-__version__ = "0.8.40"
-BUILD_DATE = "2026/12/07"
+__version__ = "0.8.41"
+BUILD_DATE = "2026/12/08"
 APP_NAME = "PTT AutoPost"
 
 # Sponsorship: leave SPONSOR_URL empty to hide the whole block. Must be an http/https URL.
@@ -15,6 +15,16 @@ SPONSOR_MESSAGE = (
 # newest first; tests/test_version.py enforces: CHANGELOG[0] == (__version__, BUILD_DATE)
 # Only recent versions are kept here; older history: git log / GitHub Releases.
 CHANGELOG = [
+    ("0.8.41", "2026/12/08", [
+        "Redesigned the desktop UI with a left navigation rail (NavTabWidget), open-source "
+        "RemixIcon vector icons via qtawesome (MIT, ~0.46 MB bundled), dynamic connection/login "
+        "status badges, card-style headers for Settings and Drafts, quick theme toggle, and a "
+        "non-intrusive floating ToastOverlay that stays hidden in disguise mode.",
+        "Fixed auto-update file-lock failures and infinite restart loops: the update helper now "
+        "waits for sibling instances in the same folder and file-lock release, retries copies, "
+        "only rolls back files actually overwritten, avoids launching duplicate instances, and "
+        "pauses startup auto-update checks after a rolled-back update.",
+    ]),
     ("0.8.40", "2026/12/07", [
         "Security dependency updates: upgraded Pillow to 13.0.0 and pinned certifi >= 2026.10.18 "
         "and idna >= 3.15 so GitHub Actions Security Scan passes with zero high-risk findings.",
