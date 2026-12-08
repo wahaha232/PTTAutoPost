@@ -379,36 +379,97 @@ def apply_staged_update(staged: "StagedUpdate", app_dir: Path | None = None) -> 
     deletes_ps = ", ".join(_ps_quote(f) for f in staged.deletes)
     body = f"""$ErrorActionPreference = 'Stop'
 $pidToWait = {os.getpid()}
-while (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue) {{ Start-Sleep -Milliseconds 400 }}
 $base = {_ps_quote(str(app))}
+$exePath = Join-Path -Path $base -ChildPath 'PTTAutoPost.exe'
 $staging = {_ps_quote(str(staged.folder))}
 $backup = {_ps_quote(str(backup))}
 $errLog = Join-Path -Path $base -ChildPath 'updates\\apply-error.log'
-$backedUp = @()                       # files we overwrote (restore from backup on failure)
+
+function Get-SameDirInstances {{
+  $out = @()
+  foreach ($p in (Get-Process -Name 'PTTAutoPost' -ErrorAction SilentlyContinue)) {{
+    try {{
+      if ($p.Path -and ($p.Path -ieq $exePath)) {{ $out += $p }}
+    }} catch {{}}
+  }}
+  return $out
+}}
+
+function Wait-FileWritable([string]$path, [int]$maxTries = 15) {{
+  if (-not (Test-Path -LiteralPath $path)) {{ return }}
+  for ($i = 0; $i -lt $maxTries; $i++) {{
+    try {{
+      $fs = [System.IO.File]::Open($path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+      $fs.Close()
+      return
+    }} catch {{
+      Start-Sleep -Milliseconds 400
+    }}
+  }}
+}}
+
+function Copy-WithRetry([string]$src, [string]$dst, [int]$maxTries = 8) {{
+  if (-not (Test-Path -LiteralPath $src)) {{
+    throw "staged file missing: $src"
+  }}
+  $lastErr = $null
+  for ($i = 0; $i -lt $maxTries; $i++) {{
+    try {{
+      Copy-Item -LiteralPath $src -Destination $dst -Force
+      return
+    }} catch {{
+      $lastErr = $_
+      Start-Sleep -Milliseconds 400
+    }}
+  }}
+  throw $lastErr
+}}
+
+# Wait for the launching process (up to 30s) and any sibling instance in the same folder (up to 15s)
+for ($i = 0; $i -lt 75; $i++) {{
+  if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) {{ break }}
+  Start-Sleep -Milliseconds 400
+}}
+for ($i = 0; $i -lt 38; $i++) {{
+  if ((Get-SameDirInstances).Count -eq 0) {{ break }}
+  Start-Sleep -Milliseconds 400
+}}
+Wait-FileWritable $exePath 15
+
+$backedUp = @()                       # files actually overwritten (restore from backup on failure)
 $created = @()                        # files that did not exist before (remove on failure)
+$alreadyRunning = $false
 try {{
+  $others = Get-SameDirInstances
+  if ($others.Count -gt 0) {{
+    $alreadyRunning = $true
+    throw "另一個位於同一資料夾的 PTTAutoPost 仍在執行（可能縮在系統匣），請先完全關閉後再更新。"
+  }}
   foreach ($f in @({files_ps})) {{
     $src = Join-Path -Path $staging -ChildPath $f
     $dst = Join-Path -Path $base -ChildPath $f
-    if (Test-Path -LiteralPath $dst) {{
+    $existed = Test-Path -LiteralPath $dst
+    if ($existed) {{
       $bak = Join-Path -Path $backup -ChildPath $f
       New-Item -ItemType Directory -Force -Path (Split-Path -Parent $bak) | Out-Null
       Copy-Item -LiteralPath $dst -Destination $bak -Force
+    }}
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dst) | Out-Null
+    Copy-WithRetry $src $dst
+    if ($existed) {{
       $backedUp += $f
     }} else {{
       $created += $f
     }}
-    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dst) | Out-Null
-    Copy-Item -LiteralPath $src -Destination $dst -Force
   }}
   foreach ($f in @({deletes_ps})) {{
     Remove-Item -LiteralPath (Join-Path -Path $base -ChildPath $f) -Force -ErrorAction SilentlyContinue
   }}
 }} catch {{
   $why = $_.Exception.Message
-  # roll back so the old version starts intact instead of a mix of old and new files
+  # roll back only files that were actually overwritten so the old version starts intact
   foreach ($f in $backedUp) {{
-    try {{ Copy-Item -LiteralPath (Join-Path -Path $backup -ChildPath $f) -Destination (Join-Path -Path $base -ChildPath $f) -Force }}
+    try {{ Copy-WithRetry (Join-Path -Path $backup -ChildPath $f) (Join-Path -Path $base -ChildPath $f) 5 }}
     catch {{ $why += "; restore failed: $f" }}
   }}
   foreach ($f in $created) {{
@@ -417,7 +478,10 @@ try {{
   New-Item -ItemType Directory -Force -Path (Split-Path -Parent $errLog) | Out-Null
   "update to {staged.version} failed and was rolled back: $why" | Out-File -LiteralPath $errLog -Append -Encoding utf8
 }}
-Start-Process -FilePath (Join-Path -Path $base -ChildPath 'PTTAutoPost.exe') -WorkingDirectory $base
+# Only restart if no sibling instance from the same folder is already running (prevents restart loops)
+if (-not $alreadyRunning -and (Get-SameDirInstances).Count -eq 0) {{
+  Start-Process -FilePath $exePath -WorkingDirectory $base
+}}
 Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
 """
@@ -592,6 +656,15 @@ def stage_for(asset: Asset, result: DownloadResult, release_version: str) -> Sta
     if asset.name.lower().endswith("-portable.zip") and can_apply_delta():
         return stage_full_zip(result, release_version)
     return None
+
+
+_FAILED_VERSION_RE = re.compile(r"update to (\d+\.\d+\.\d+) failed", re.I)
+
+
+def parse_failed_update_version(msg: str) -> str:
+    """Extract the target version from an apply-error.log message, or '' if unknown."""
+    m = _FAILED_VERSION_RE.search(msg or "")
+    return m.group(1) if m else ""
 
 
 def take_apply_error(app_dir: Path | None = None) -> str | None:
