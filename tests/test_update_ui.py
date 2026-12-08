@@ -200,3 +200,33 @@ def test_update_check_is_ignored_while_busy(win, monkeypatch):
     win._update_busy = True
     win.check_updates()
     assert notices and "進行中" in notices[-1]
+
+
+def test_failed_update_pauses_auto_check_loop_but_allows_manual_retry(win, monkeypatch):
+    warns, asked = [], []
+    monkeypatch.setattr(update, "take_apply_error",
+                        lambda app_dir=None: "update to 9.9.9 failed and was rolled back: locked")
+    monkeypatch.setattr(QMessageBox, "warning",
+                        staticmethod(lambda *a, **k: warns.append(a[2]) or QMessageBox.StandardButton.Ok))
+    monkeypatch.setattr(QMessageBox, "question",
+                        staticmethod(lambda *a, **k: asked.append(a[2]) or QMessageBox.StandardButton.No))
+
+    win._report_failed_update()
+    assert win._failed_update_version == "9.9.9"
+    assert warns and "系統匣" in warns[-1]
+
+    # Startup auto-check is skipped after a failed update
+    called = []
+    monkeypatch.setattr(win, "check_updates", lambda **k: called.append(k))
+    win._maybe_auto_check_updates()
+    assert called == []
+
+    # Auto release callback for the same failed version does not re-prompt
+    win._update_auto = True
+    win._on_update_release(make_release("9.9.9"))
+    assert asked == []
+
+    # Manual check still prompts the user normally
+    win._update_auto = False
+    win._on_update_release(make_release("9.9.9"))
+    assert len(asked) == 1

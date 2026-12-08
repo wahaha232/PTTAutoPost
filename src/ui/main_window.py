@@ -213,10 +213,11 @@ class MainWindow(DisguiseMixin, UpdateMixin, SitesMixin, TrayMixin, QMainWindow)
         self.new_draft()
         self.db.recover_interrupted_inputs()               # before the first list load, so aborted runs show correctly
         self.reload_drafts()
+        self._failed_update_version = ""
         if getattr(sys, "frozen", False):
             QTimer.singleShot(1000, self._report_failed_update)      # a rolled-back update leaves a note
             if self.chk_auto_update.isChecked():
-                QTimer.singleShot(5000, lambda: self.check_updates(auto=True))
+                QTimer.singleShot(5000, self._maybe_auto_check_updates)
         self._on_conn_state(self.session.client.state)
         if self.db.get_setting("ui.disguise", "0") == "1":
             self.set_disguise(True, save=False)

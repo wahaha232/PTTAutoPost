@@ -439,3 +439,27 @@ def test_prune_old_updates_ignores_bad_version_and_missing_folder(tmp_path):
     (tmp_path / "backup-0.8.1").mkdir()
     assert update.prune_old_updates("dev", tmp_path) == [] and (tmp_path / "backup-0.8.1").exists()
     assert update.prune_old_updates("0.8.30", tmp_path / "missing") == []
+
+
+def test_parse_failed_update_version():
+    assert update.parse_failed_update_version("update to 0.8.40 failed and was rolled back: locked") == "0.8.40"
+    assert update.parse_failed_update_version("random error") == ""
+
+
+def test_apply_script_guards_sibling_instances_and_retries(monkeypatch, tmp_path):
+    app = tmp_path / "app"
+    app.mkdir()
+    (app / "PTTAutoPost.exe").write_bytes(b"old")
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    (staging / "PTTAutoPost.exe").write_bytes(b"new")
+    monkeypatch.setattr(update, "application_dir", lambda: app)
+    monkeypatch.setattr(update, "updates_dir", lambda: tmp_path / "updates")
+    monkeypatch.setattr(update, "is_installed", lambda app_dir=None: False)
+    monkeypatch.setattr(update.subprocess, "Popen", lambda *a, **k: None)
+    script = update.apply_staged_update(update.StagedUpdate(staging, "0.8.40", ("PTTAutoPost.exe",), ()))
+    text = script.read_text(encoding="utf-8-sig")
+    assert "Get-SameDirInstances" in text
+    assert "Wait-FileWritable" in text
+    assert "Copy-WithRetry" in text
+    assert "if (-not $alreadyRunning -and (Get-SameDirInstances).Count -eq 0)" in text

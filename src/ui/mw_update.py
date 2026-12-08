@@ -53,6 +53,11 @@ class UpdateMixin:
             if not auto:
                 QMessageBox.information(self, "檢查更新", f"目前版本 {__version__}，已是最新版本。")
             return
+        if auto and not force and getattr(self, "_failed_update_version", "") == release.version:
+            if hasattr(self, "lbl_update_status"):
+                self.lbl_update_status.setText(f"上次更新至 {release.version} 失敗，已暫停自動更新。")
+            self._notice(f"上次更新至 {release.version} 失敗，已暫停自動更新；請手動檢查更新重試。")
+            return
         installed = update.is_installed()
         asset = update.choose_asset(release.assets, installed)
         if asset is None:
@@ -203,11 +208,22 @@ class UpdateMixin:
             return
         self._apply_staged_update(staged)
 
+    def _maybe_auto_check_updates(self) -> None:
+        """Skip the startup auto-check right after a rolled-back update to prevent restart loops."""
+        if getattr(self, "_failed_update_version", ""):
+            return
+        if hasattr(self, "chk_auto_update") and self.chk_auto_update.isChecked():
+            self.check_updates(auto=True)
+
     def _report_failed_update(self) -> None:
         msg = update.take_apply_error()
         if msg:
+            self._failed_update_version = update.parse_failed_update_version(msg) or "unknown"
             log.warning("previous update failed: %s", msg)
-            QMessageBox.warning(self, "上次更新失敗", "上次的更新沒有完成，已還原為原本的版本。\n\n" + msg[-800:])
+            hint = ("\n\n建議：請確認系統匣或工作管理員中沒有其他正在執行的 PTTAutoPost，"
+                    "完全關閉後再手動按「檢查更新」，或改用「手動下載」覆蓋更新。")
+            QMessageBox.warning(self, "上次更新失敗",
+                                "上次的更新沒有完成，已還原為原本的版本。\n\n" + msg[-800:] + hint)
             return
         removed = update.prune_old_updates()                  # keep only the current version's backup
         if removed:
