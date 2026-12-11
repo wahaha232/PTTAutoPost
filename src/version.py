@@ -1,6 +1,6 @@
 """Single source of truth for the application version (bump it on every delivered change)."""
-__version__ = "0.8.41"
-BUILD_DATE = "2026/12/08"
+__version__ = "0.8.42"
+BUILD_DATE = "2026/12/11"
 APP_NAME = "PTT AutoPost"
 
 # Sponsorship: leave SPONSOR_URL empty to hide the whole block. Must be an http/https URL.
@@ -15,6 +15,20 @@ SPONSOR_MESSAGE = (
 # newest first; tests/test_version.py enforces: CHANGELOG[0] == (__version__, BUILD_DATE)
 # Only recent versions are kept here; older history: git log / GitHub Releases.
 CHANGELOG = [
+    ("0.8.42", "2026/12/11", [
+        "UI v2 redesign (MIT open-source stack): collapsible left navigation rail (56px icon rail "
+        "↔ 152px expanded, persisted), Windows 10/11 native dark title bar sync via DWM (auto-reverts "
+        "in disguise mode), two-column categorized Settings Center with live keyword search, "
+        "Master-Detail Drafts tab with local-time display and live preview card, modernized Site "
+        "Bookmarks cards, visual dividers in the terminal command bar, and auto-hiding empty "
+        "parse-warning / check-issue boxes.",
+        "Code review fixes & cleanup: fixed AttributeError on the sidebar Disguise button and "
+        "suppressed ToastOverlay notifications while in disguise mode; added stream=True to "
+        "GitHub release checks so MAX_RELEASE_BYTES is enforced during download; preserved prior "
+        "window maximized state on restore; extracted SettingsMixin and DraftsMixin (~590 lines "
+        "removed from main_window.py); unified relative imports, deduplicated badge QSS, and "
+        "bundled qtawesome/QtPy license notices.",
+    ]),
     ("0.8.41", "2026/12/08", [
         "Redesigned the desktop UI with a left navigation rail (NavTabWidget), open-source "
         "RemixIcon vector icons via qtawesome (MIT, ~0.46 MB bundled), dynamic connection/login "

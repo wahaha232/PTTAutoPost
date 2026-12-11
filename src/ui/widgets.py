@@ -24,17 +24,59 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from src.ui import icons, theme
-from src.version import APP_NAME, __version__
+from . import icons, theme
+from ..version import APP_NAME, __version__
+
+
+def note_label(text: str, parent: QWidget | None = None) -> QLabel:
+    """Muted, word-wrapped helper caption that never forces a wide minimum width."""
+    lbl = QLabel(text, parent)
+    lbl.setObjectName("noteLabel")
+    lbl.setWordWrap(True)
+    lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+    lbl.setMinimumWidth(0)
+    return lbl
+
+
+def set_combo_data(combo, data) -> None:
+    """Select the item matching `data` without emitting currentIndexChanged."""
+    idx = combo.findData(data)
+    if idx >= 0:
+        combo.blockSignals(True)
+        combo.setCurrentIndex(idx)
+        combo.blockSignals(False)
+
+
+def set_checked_silent(widget, checked: bool) -> None:
+    """Update a checkable widget/action without triggering its toggled signal."""
+    widget.blockSignals(True)
+    widget.setChecked(bool(checked))
+    widget.blockSignals(False)
+
+
+def v_divider(parent: QWidget | None = None) -> QFrame:
+    """Thin vertical separator for compact command bars."""
+    sep = QFrame(parent)
+    sep.setObjectName("cmdDivider")
+    sep.setFrameShape(QFrame.Shape.VLine)
+    sep.setFixedWidth(1)
+    sep.setFixedHeight(20)
+    return sep
 
 
 class NavTabWidget(QWidget):
-    """Left navigation rail + stacked tab pages, API-compatible with QTabWidget."""
+    """Collapsible left navigation rail + stacked tab pages, API-compatible with QTabWidget."""
 
     currentChanged = Signal(int)
+    collapsedChanged = Signal(bool)
+
+    EXPANDED_WIDTH = 152
+    COLLAPSED_WIDTH = 56
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self._collapsed = False
+        self._last_theme: theme.Theme | None = None
         root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
@@ -42,28 +84,37 @@ class NavTabWidget(QWidget):
         # ---- Left navigation rail ----
         self.nav_rail = QFrame(self)
         self.nav_rail.setObjectName("navRail")
-        self.nav_rail.setFixedWidth(136)
+        self.nav_rail.setProperty("collapsed", False)
+        self.nav_rail.setFixedWidth(self.EXPANDED_WIDTH)
         rail_lay = QVBoxLayout(self.nav_rail)
         rail_lay.setContentsMargins(8, 12, 8, 10)
         rail_lay.setSpacing(4)
 
-        # Brand header
+        # Brand header + collapse button
         brand_row = QHBoxLayout()
-        brand_row.setContentsMargins(4, 0, 4, 6)
-        brand_row.setSpacing(8)
+        brand_row.setContentsMargins(4, 0, 2, 4)
+        brand_row.setSpacing(6)
         self._brand_icon_lbl = QLabel(self.nav_rail)
         self._brand_icon_lbl.setFixedSize(22, 22)
         self._brand_title = QLabel(APP_NAME, self.nav_rail)
         self._brand_title.setObjectName("navBrand")
+        self.collapse_btn = QPushButton(self.nav_rail)
+        self.collapse_btn.setObjectName("navCollapseBtn")
+        self.collapse_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.collapse_btn.setFixedSize(26, 26)
+        self.collapse_btn.setIconSize(QSize(15, 15))
+        self.collapse_btn.setToolTip("收合側邊導覽列")
+        self.collapse_btn.clicked.connect(lambda: self.set_collapsed(not self._collapsed))
         brand_row.addWidget(self._brand_icon_lbl)
         brand_row.addWidget(self._brand_title, 1)
+        brand_row.addWidget(self.collapse_btn)
         rail_lay.addLayout(brand_row)
 
         self._version_pill = QLabel(f"v{__version__}", self.nav_rail)
         self._version_pill.setObjectName("navVersion")
         self._version_pill.setAlignment(Qt.AlignmentFlag.AlignLeft)
         rail_lay.addWidget(self._version_pill)
-        rail_lay.addSpacing(10)
+        rail_lay.addSpacing(8)
 
         # Navigation buttons container
         self._nav_btn_layout = QVBoxLayout()
@@ -88,7 +139,9 @@ class NavTabWidget(QWidget):
         self._btn_group = QButtonGroup(self)
         self._btn_group.setExclusive(True)
         self._nav_buttons: list[tuple[QPushButton, str]] = []
+        self._nav_labels: list[str] = []
         self._footer_buttons: list[tuple[QPushButton, str]] = []
+        self._footer_labels: list[str] = []
 
         # ---- Right content area (real QTabWidget with hidden tabBar) ----
         self._tabs = QTabWidget(self)
@@ -104,35 +157,65 @@ class NavTabWidget(QWidget):
         if not app_icon.isNull():
             self._brand_icon_lbl.setPixmap(app_icon.pixmap(22, 22))
 
+    def is_collapsed(self) -> bool:
+        return self._collapsed
+
+    def set_collapsed(self, collapsed: bool, *, emit: bool = True) -> None:
+        collapsed = bool(collapsed)
+        if collapsed == self._collapsed:
+            return
+        self._collapsed = collapsed
+        self.nav_rail.setFixedWidth(self.COLLAPSED_WIDTH if collapsed else self.EXPANDED_WIDTH)
+        self.nav_rail.setProperty("collapsed", collapsed)
+        self.nav_rail.style().unpolish(self.nav_rail)
+        self.nav_rail.style().polish(self.nav_rail)
+        self._brand_title.setVisible(not collapsed)
+        self._brand_icon_lbl.setVisible(not collapsed)
+        self._version_pill.setVisible(not collapsed)
+        self.collapse_btn.setToolTip("展開側邊導覽列" if collapsed else "收合側邊導覽列")
+        for (btn, _icon), label in zip(self._nav_buttons, self._nav_labels):
+            btn.setText("" if collapsed else label)
+        for (btn, _icon), label in zip(self._footer_buttons, self._footer_labels):
+            btn.setText("" if collapsed else label)
+        if self._last_theme is not None:
+            self.refresh_theme(self._last_theme)
+        if emit:
+            self.collapsedChanged.emit(collapsed)
+
     def addTab(self, widget: QWidget, label: str, icon_name: str = "") -> int:
         idx = self._tabs.addTab(widget, label)
-        btn = QPushButton(label, self.nav_rail)
+        btn = QPushButton("" if self._collapsed else label, self.nav_rail)
         btn.setObjectName("navItem")
         btn.setCheckable(True)
+        btn.setToolTip(label)
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn.setIconSize(QSize(16, 16))
+        btn.setIconSize(QSize(17, 17))
         btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._btn_group.addButton(btn, idx)
         self._nav_btn_layout.addWidget(btn)
         self._nav_buttons.append((btn, icon_name))
+        self._nav_labels.append(label)
         btn.clicked.connect(lambda _checked=False, i=idx: self.setCurrentIndex(i))
         if idx == 0:
             btn.setChecked(True)
         return idx
 
     def add_footer_action(self, label: str, icon_name: str, callback, tooltip: str = "") -> QPushButton:
-        btn = QPushButton(label, self.nav_rail)
+        btn = QPushButton("" if self._collapsed else label, self.nav_rail)
         btn.setObjectName("navAction")
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn.setIconSize(QSize(15, 15))
-        if tooltip:
-            btn.setToolTip(tooltip)
+        btn.setIconSize(QSize(16, 16))
+        btn.setToolTip(tooltip or label)
         btn.clicked.connect(callback)
         self._footer_layout.addWidget(btn)
         self._footer_buttons.append((btn, icon_name))
+        self._footer_labels.append(label)
         return btn
 
     def refresh_theme(self, t: theme.Theme) -> None:
+        self._last_theme = t
+        collapse_ic = icons.EXPAND if self._collapsed else icons.COLLAPSE
+        self.collapse_btn.setIcon(icons.icon(collapse_ic, color=t.muted, color_active=t.text))
         for idx, (btn, icon_name) in enumerate(self._nav_buttons):
             if not icon_name:
                 continue

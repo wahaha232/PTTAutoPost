@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QMessageBox, QPlainTextEdit, QStyle
 from ..net.client import DEFAULT_URL, State
 from ..terminal import selection as termsel
 from ..version import APP_NAME, __version__
+from . import theme
 from .disguise import DISGUISE_TITLE
 from .icon import app_icon
 
@@ -62,6 +63,7 @@ class DisguiseMixin:
             self._show_disguise_page()
             self.setWindowTitle(DISGUISE_TITLE)
             self.setWindowIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_FileIcon))
+            theme.apply_window_chrome(self, False)
             self._status_was_visible = not self.statusBar().isHidden()
             self.statusBar().hide()
             self._show_disguise_menus()
@@ -77,6 +79,9 @@ class DisguiseMixin:
             self._central_stack.setCurrentWidget(self.tabs)
             self.setWindowTitle(getattr(self, "_normal_window_title", f"{APP_NAME} {__version__}"))
             self.setWindowIcon(app_icon())
+            t = getattr(self, "_theme_data", None)
+            if t is not None:
+                theme.apply_window_chrome(self, t.is_dark)
             if getattr(self, "_status_was_visible", True):
                 self.statusBar().show()
             self._hide_disguise_menus()

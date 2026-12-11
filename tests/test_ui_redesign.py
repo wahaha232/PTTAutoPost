@@ -71,9 +71,81 @@ def test_toast_overlay_shows_without_stealing_focus_and_hides_in_disguise(qapp, 
         assert win.toast.property("level") == "success"
         assert "測試浮動通知" in win.statusBar().currentMessage()
 
-        # Disguise mode must hide any visible toast immediately
+        # Disguise mode must hide any visible toast immediately and suppress new toasts
         win.set_disguise(True, save=False)
         assert not win.toast.isVisible()
+        win._notice("偽裝模式不該跳出通知", level="info")
+        assert not win.toast.isVisible()
+    finally:
+        win.close()
+        db.close()
+
+
+def test_disguise_footer_button_toggles_without_attribute_error(qapp, tmp_path):
+    db = Database(tmp_path / "ui_disguise_btn.db")
+    win = MainWindow(db)
+    try:
+        # Footer action index 1 is 偽裝模式 (previously crashed with AttributeError: _disguised)
+        disguise_btn = win.tabs._footer_buttons[1][0]
+        assert not win._disguise
+        disguise_btn.click()
+        assert win._disguise is True
+        win.set_disguise(False, save=False)
+        assert win._disguise is False
+    finally:
+        win.close()
+        db.close()
+
+
+def test_collapsible_nav_rail_persists_state(qapp, tmp_path):
+    db = Database(tmp_path / "ui_nav_collapse.db")
+    win = MainWindow(db)
+    try:
+        # Start from expanded regardless of offscreen screen height, then verify both transitions
+        if win.tabs.is_collapsed():
+            win.tabs.set_collapsed(False)
+            assert db.get_setting("ui.nav_collapsed") == "0"
+
+        win.tabs.set_collapsed(True)
+        assert win.tabs.is_collapsed()
+        assert win.tabs.nav_rail.width() == NavTabWidget.COLLAPSED_WIDTH
+        assert db.get_setting("ui.nav_collapsed") == "1"
+
+        win.tabs.set_collapsed(False)
+        assert not win.tabs.is_collapsed()
+        assert win.tabs.nav_rail.width() == NavTabWidget.EXPANDED_WIDTH
+        assert db.get_setting("ui.nav_collapsed") == "0"
+    finally:
+        win.close()
+        db.close()
+
+
+def test_settings_center_categories_and_filter(qapp, tmp_path):
+    db = Database(tmp_path / "ui_settings_center.db")
+    win = MainWindow(db)
+    try:
+        assert win.settings_nav.count() == 6
+        win.settings_nav.setCurrentRow(3)
+        assert win.settings_stack.currentIndex() == 3
+
+        win.settings_search.setText("代理")
+        assert win.settings_stack.currentIndex() == 3
+        win.settings_search.setText("")
+    finally:
+        win.close()
+        db.close()
+
+
+def test_drafts_master_detail_preview_updates(qapp, tmp_path):
+    db = Database(tmp_path / "ui_drafts_preview.db")
+    did = db.save_draft({"post_title": "[新聞] 測試標題", "board": "Gossiping", "body": "內文預覽內容"})
+    win = MainWindow(db)
+    try:
+        assert win.draft_list.count() == 1
+        assert f"#{did}" in win.draft_preview_title.text()
+        assert "測試標題" in win.draft_preview_title.text()
+        assert "Gossiping" in win.draft_preview_meta.text()
+        assert "內文預覽內容" in win.draft_preview_body.toPlainText()
     finally:
         win.close()
         db.close()

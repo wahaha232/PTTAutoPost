@@ -52,6 +52,16 @@ BROWSER = "ri.global-line"
 KEYBOARD = "ri.keyboard-box-line"
 MOUSE = "ri.mouse-line"
 
+COLLAPSE = "ri.menu-fold-line"
+EXPAND = "ri.menu-unfold-line"
+COPY = "ri.file-copy-line"
+ADD = "ri.add-line"
+NETWORK = "ri.router-line"
+DATABASE = "ri.database-2-line"
+WINDOW = "ri.window-line"
+HEART = "ri.heart-line"
+TEST = "ri.radar-line"
+
 
 def available() -> bool:
     """True when qtawesome is importable."""

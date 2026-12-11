@@ -623,45 +623,61 @@ def stylesheet(theme: Theme) -> str:
         border: 1px solid {theme.border};
         border-radius: 8px;
     }}
-    QLabel[badge="ok"] {{
-        background: {theme.base};
-        color: {theme.success};
-        border: 1px solid {theme.success};
-        border-radius: 10px;
-        padding: 2px 9px;
-        font-weight: 600;
+    QFrame#cmdDivider {{
+        background: {theme.border};
+        border: none;
     }}
-    QLabel[badge="warn"] {{
-        background: {theme.base};
-        color: {theme.warning};
-        border: 1px solid {theme.warning};
-        border-radius: 10px;
-        padding: 2px 9px;
-        font-weight: 600;
-    }}
-    QLabel[badge="err"] {{
-        background: {theme.base};
-        color: {theme.error};
-        border: 1px solid {theme.error};
-        border-radius: 10px;
-        padding: 2px 9px;
-        font-weight: 600;
-    }}
-    QLabel[badge="info"] {{
-        background: {theme.base};
-        color: {theme.info};
-        border: 1px solid {theme.info};
-        border-radius: 10px;
-        padding: 2px 9px;
-        font-weight: 600;
-    }}
-    QLabel[badge="muted"] {{
-        background: {theme.alt};
+    QPushButton#navCollapseBtn {{
+        background: transparent;
         color: {theme.muted};
+        border: 1px solid transparent;
+        border-radius: 6px;
+        padding: 4px;
+    }}
+    QPushButton#navCollapseBtn:hover {{
+        background: {hover};
+        color: {theme.text};
+        border-color: {theme.border};
+    }}
+    QFrame#navRail[collapsed="true"] QPushButton#navItem,
+    QFrame#navRail[collapsed="true"] QPushButton#navAction {{
+        padding: 8px 0px;
+        text-align: center;
+    }}
+    QListWidget#settingsNav {{
+        background: {surface};
         border: 1px solid {theme.border};
         border-radius: 10px;
-        padding: 2px 9px;
+        padding: 6px;
+        outline: none;
     }}
+    QListWidget#settingsNav::item {{
+        padding: 8px 10px;
+        border-radius: 6px;
+        margin: 1px 0px;
+        color: {theme.muted};
+    }}
+    QListWidget#settingsNav::item:hover {{
+        background: {hover};
+        color: {theme.text};
+    }}
+    QListWidget#settingsNav::item:selected {{
+        background: {theme.base};
+        color: {theme.info};
+        font-weight: 600;
+    }}
+    QLabel#noteLabel {{
+        color: {theme.muted};
+        background: transparent;
+    }}
+    QLabel#draftPreviewTitle {{
+        font-weight: 700;
+        color: {theme.text};
+    }}
+    QLabel#draftPreviewMeta {{
+        color: {theme.muted};
+    }}
+    {_badge_qss(theme)}
     QFrame#sectionCard {{
         background: {surface};
         border: 1px solid {theme.border};
@@ -706,6 +722,51 @@ def stylesheet(theme: Theme) -> str:
         background: transparent;
     }}
     """
+
+
+def _badge_qss(theme: Theme) -> str:
+    rules = [
+        f"""
+    QLabel[badge="{kind}"] {{
+        background: {theme.base};
+        color: {color};
+        border: 1px solid {color};
+        border-radius: 10px;
+        padding: 2px 9px;
+        font-weight: 600;
+    }}"""
+        for kind, color in (("ok", theme.success), ("warn", theme.warning),
+                            ("err", theme.error), ("info", theme.info))
+    ]
+    rules.append(f"""
+    QLabel[badge="muted"] {{
+        background: {theme.alt};
+        color: {theme.muted};
+        border: 1px solid {theme.border};
+        border-radius: 10px;
+        padding: 2px 9px;
+    }}""")
+    return "".join(rules)
+
+
+def apply_window_chrome(window, is_dark: bool) -> bool:
+    """Sync the native Windows 10/11 title bar dark mode via DWM; safe no-op elsewhere."""
+    import sys
+    if sys.platform != "win32" or window is None:
+        return False
+    try:
+        import ctypes
+        hwnd = int(window.winId())
+        if not hwnd:
+            return False
+        value = ctypes.c_int(1 if is_dark else 0)
+        dwm = ctypes.windll.dwmapi.DwmSetWindowAttribute
+        for attr in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE (Win11 / Win10 1903+)
+            if dwm(hwnd, attr, ctypes.byref(value), ctypes.sizeof(value)) == 0:
+                return True
+    except Exception:
+        return False
+    return False
 
 
 def apply_theme(app, name: str) -> None:

@@ -38,6 +38,8 @@
 - charset-normalizer（MIT）：`licenses/charset-normalizer-MIT.txt`
 - Pillow（HPND）：`licenses/Pillow-HPND.txt`
 - qt-themes（MIT）：`licenses/qt-themes-MIT.txt`
+- qtawesome（MIT）：`licenses/qtawesome-MIT.txt`
+- QtPy（MIT）：`licenses/QtPy-MIT.txt`
 - lxml（BSD-3-Clause）：`licenses/lxml-BSD-3-Clause.txt`
 - lxml 內附程式庫：`licenses/lxml-bundled-libraries.txt`
 - Python 3.12：`licenses/Python-3.12-PSF.txt`

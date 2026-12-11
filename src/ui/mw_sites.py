@@ -11,7 +11,9 @@ from PySide6.QtWidgets import (QComboBox, QFormLayout, QGroupBox, QHBoxLayout, Q
 
 from .. import sites
 from ..net.client import State
+from . import icons
 from .tasks import SiteCheckTask
+from .widgets import SectionCard, note_label
 
 
 class SitesMixin:
@@ -19,24 +21,35 @@ class SitesMixin:
     def _build_sites_tab(self) -> QWidget:
         w = QWidget()
         outer = QHBoxLayout(w)
-        left = QVBoxLayout()
-        left.addWidget(QLabel("站台書籤（預設清單為 2026-10-23 唯讀連線實測結果）"))
+        outer.setContentsMargins(16, 14, 16, 14)
+        outer.setSpacing(12)
+
+        self._sites_list_card = SectionCard(
+            "站台書籤",
+            "雙擊清單即可連線；預設清單為 2026-10-23 唯讀連線實測結果。",
+            icons.NAV_SITES,
+            w,
+        )
         self.site_list = QListWidget()
+        self.site_list.setAlternatingRowColors(True)
         self.site_list.currentRowChanged.connect(self._site_selected)
         self.site_list.itemDoubleClicked.connect(lambda _i: self.connect_site())
-        left.addWidget(self.site_list, 1)
-        self.lbl_site_status = QLabel("")
-        self.lbl_site_status.setWordWrap(True)
-        left.addWidget(self.lbl_site_status)
-        hint = QLabel("WSS、Telnet 與 SSH 都可使用內建終端機連線。PTT／PTT2 的 WSS 若連線失敗，"
-                      "會自動改用相同站台的 SSH（反之亦然）。Telnet 是明文傳輸，請避免在公用網路輸入重要密碼。"
-                      "測試連線只建立 TCP 連線，不送出帳密或任何 BBS 指令。")
-        hint.setWordWrap(True)
-        left.addWidget(hint)
-        outer.addLayout(left, 1)
+        self._sites_list_card.body_layout.addWidget(self.site_list, 1)
+        self.lbl_site_status = note_label("")
+        self._sites_list_card.body_layout.addWidget(self.lbl_site_status)
+        self._sites_list_card.body_layout.addWidget(note_label(
+            "WSS、Telnet 與 SSH 都可使用內建終端機連線。PTT／PTT2 的 WSS 若失敗會自動改用 SSH（反之亦然）。"
+            "Telnet 為明文傳輸，請避免在公用網路輸入重要密碼。測試連線僅檢查 TCP 可達性，不送出帳密。"))
+        outer.addWidget(self._sites_list_card, 1)
 
-        box = QGroupBox("站台資料")
-        form = QFormLayout(box)
+        self._sites_form_card = SectionCard(
+            "站台資料",
+            "編輯、測試或連線選定的 BBS 站台。",
+            icons.NETWORK,
+            w,
+        )
+        form = QFormLayout()
+        form.setSpacing(8)
         self.site_name = QLineEdit()
         self.site_protocol = QComboBox()
         for key in sites.PROTOCOLS:
@@ -60,23 +73,28 @@ class SitesMixin:
         form.addRow("路徑", self.site_path)
         form.addRow("備註", self.site_note)
         browse = QHBoxLayout()
+        browse.setSpacing(6)
         self.btn_site_connect = QPushButton("連線此站台")
+        self.btn_site_connect.setProperty("variant", "primary")
         self.btn_site_test = QPushButton("測試連線")
         self.btn_site_copy = QPushButton("複製位址")
         for b in (self.btn_site_connect, self.btn_site_test, self.btn_site_copy):
             browse.addWidget(b)
         form.addRow(browse)
         manage = QHBoxLayout()
+        manage.setSpacing(6)
         self.btn_site_add = QPushButton("新增書籤")
         self.btn_site_save = QPushButton("儲存變更")
         self.btn_site_delete = QPushButton("刪除")
+        self.btn_site_delete.setProperty("variant", "danger")
         for b in (self.btn_site_add, self.btn_site_save, self.btn_site_delete):
             manage.addWidget(b)
         form.addRow(manage)
-        self.lbl_site_test = QLabel("")
-        self.lbl_site_test.setWordWrap(True)
+        self.lbl_site_test = note_label("")
         form.addRow(self.lbl_site_test)
-        outer.addWidget(box, 1)
+        self._sites_form_card.body_layout.addLayout(form)
+        self._sites_form_card.body_layout.addStretch(1)
+        outer.addWidget(self._sites_form_card, 1)
 
         self.btn_site_connect.clicked.connect(self.connect_site)
         self.btn_site_test.clicked.connect(self.test_site)

@@ -130,7 +130,7 @@ def _read_limited(resp, limit: int) -> bytes:
 
 def fetch_latest_release(token: str | None = None, timeout: float = 15) -> Release:
     try:
-        resp = requests.get(LATEST_RELEASE_API, headers=_headers(token), timeout=timeout)
+        resp = requests.get(LATEST_RELEASE_API, headers=_headers(token), timeout=timeout, stream=True)
     except requests.RequestException:
         raise UpdateError("無法連線到 GitHub 檢查更新；請確認網路後再試。") from None
     try:

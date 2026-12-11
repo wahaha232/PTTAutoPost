@@ -38,12 +38,14 @@ from .disguise import NotepadView
 from .icon import app_icon
 from .image_viewer import ImageHoverPreview, ImageViewer, InlineImageStrip
 from .mw_disguise import DisguiseMixin
+from .mw_drafts import DraftsMixin
+from .mw_settings import SettingsMixin
 from .mw_sites import SitesMixin
 from .mw_tray import TrayMixin
 from .mw_update import UpdateMixin
 from .tasks import ArticleImagesZipTask, FetchTask, ImageUploadTask, ShortenTask
 from .terminal_widget import TerminalWidget
-from .widgets import NavTabWidget, SectionCard, ToastOverlay
+from .widgets import NavTabWidget, SectionCard, ToastOverlay, set_combo_data, v_divider
 
 log = get_logger("ui")
 STATE_TEXT = {"found": "已取得", "missing": "未取得", "inferred": "推定（請確認）", "edited": "已修改", "manual": "手動輸入"}
@@ -82,7 +84,12 @@ def _mono() -> QFont:
     return f
 
 
-class MainWindow(DisguiseMixin, UpdateMixin, SitesMixin, TrayMixin, QMainWindow):
+class MainWindow(DisguiseMixin, DraftsMixin, SettingsMixin, UpdateMixin, SitesMixin, TrayMixin, QMainWindow):
+    _FIELDS_REF = FIELDS
+    _TYPE_HELP_REF = TYPE_HELP
+    _CURSOR_STYLES_REF = CURSOR_STYLES
+    _TERMINAL_IMAGE_MODES_REF = TERMINAL_IMAGE_MODES
+
     def __init__(self, db: Database, session: PttSession | None = None):
         super().__init__()
         self.db = db
@@ -133,6 +140,7 @@ class MainWindow(DisguiseMixin, UpdateMixin, SitesMixin, TrayMixin, QMainWindow)
         self._tray: QSystemTrayIcon | None = None
         self._tray_hint_shown = False
         self._was_minimized = False
+        self._was_maximized_before_min = False
         self._theme_choice = self._load_theme_choice()
         self._theme_name = self._resolve_theme(self._theme_choice)
         self._theme_data = theme.get_theme(self._theme_name)
@@ -177,8 +185,14 @@ class MainWindow(DisguiseMixin, UpdateMixin, SitesMixin, TrayMixin, QMainWindow)
         tabs.addTab(self._build_drafts_tab(), "草稿", icons.NAV_DRAFTS)
         tabs.addTab(self._build_settings_tab(), "設定", icons.NAV_SETTINGS)
         tabs.add_footer_action("切換深淺", icons.THEME, self._toggle_quick_theme, "快速切換淺色／深色主題")
-        tabs.add_footer_action("偽裝模式", icons.DISGUISE, lambda: self.set_disguise(not self._disguised), "切換記事本偽裝模式（Ctrl+Shift+D）")
+        tabs.add_footer_action("偽裝模式", icons.DISGUISE, lambda: self.set_disguise(not self._disguise), "切換記事本偽裝模式（Ctrl+Shift+D）")
         tabs.add_footer_action("檢查更新", icons.UPDATE, lambda: self.check_updates(auto=False), "檢查 GitHub 最新版本")
+        saved_nav_collapsed = self.db.get_setting("ui.nav_collapsed", "")
+        if saved_nav_collapsed in ("0", "1"):
+            tabs.set_collapsed(saved_nav_collapsed == "1", emit=False)
+        elif self.compact:
+            tabs.set_collapsed(True, emit=False)
+        tabs.collapsedChanged.connect(lambda c: self.db.set_setting("ui.nav_collapsed", "1" if c else "0"))
         tabs.currentChanged.connect(lambda _i: self._refresh_themed_icons())
         self.tabs = tabs
         self.toast = ToastOverlay(self)
@@ -365,7 +379,8 @@ class MainWindow(DisguiseMixin, UpdateMixin, SitesMixin, TrayMixin, QMainWindow)
         self.btn_article_toggle.setCheckable(True)
         self.btn_article_toggle.setToolTip("顯示／收合文章面板（F12）")
         self.btn_article_toggle.toggled.connect(self._set_article_panel_visible)
-        for x in (QLabel("端點"), self.url_box, self.btn_connect, self.btn_disconnect, QLabel("帳號"), self.account, self.password, self.btn_login,
+        for x in (QLabel("端點"), self.url_box, self.btn_connect, self.btn_disconnect, v_divider(cmd_frame),
+                  QLabel("帳號"), self.account, self.password, self.btn_login, v_divider(cmd_frame),
                   self.btn_article_toggle):
             bar.addWidget(x)
         bar.addStretch(1)
@@ -385,10 +400,7 @@ class MainWindow(DisguiseMixin, UpdateMixin, SitesMixin, TrayMixin, QMainWindow)
         cmd_outer.addLayout(st)
         lay.addWidget(cmd_frame)
         fam = self.db.get_setting("terminal.font", "")
-        try:
-            px = min(96, max(6, int(self.db.get_setting("terminal.font_px", "17") or 17)))
-        except ValueError:                                # corrupt setting: fall back instead of failing at startup
-            px = 17
+        px = self._read_int_setting("terminal.font_px", 17, 6, 96)
         fill = self.db.get_setting("terminal.fill", "1") == "1"      # default: fit the window
         self.term = TerminalWidget(self.session, family=fam, px=px, fill=fill)
         saved_cursor = self.db.get_setting("ui.cursor_style", "outline")
@@ -1029,383 +1041,6 @@ class MainWindow(DisguiseMixin, UpdateMixin, SitesMixin, TrayMixin, QMainWindow)
             self._notice(f"已達自動開啟上限，略過 {skipped} 個圖片連結；可手動點擊開啟。")
 
     # ================================================================== settings tab
-    def _build_settings_tab(self) -> QWidget:
-        w = QWidget()
-        lay = QVBoxLayout(w)
-        lay.setContentsMargins(16, 14, 16, 14)
-        lay.setSpacing(12)
-        self._settings_header_card = SectionCard(
-            "偏好設定",
-            "調整外觀主題、終端機字型與滑鼠行為、連線代理、更新與資料位置；所有變更會自動儲存在本機。",
-            icons.NAV_SETTINGS,
-            w,
-        )
-        lay.addWidget(self._settings_header_card)
-        ap = QGroupBox("外觀")
-        af = QFormLayout(ap)
-        self.theme_combo = QComboBox()
-        for key, label in theme.CHOICES:
-            self.theme_combo.addItem(label, key)
-        idx = self.theme_combo.findData(self._theme_choice)
-        self.theme_combo.setCurrentIndex(max(0, idx))
-        self.theme_combo.currentIndexChanged.connect(self._on_theme_combo)
-        af.addRow("主題", self.theme_combo)
-        theme_note = QLabel("「跟隨系統」會依 Windows 的淺色／深色設定即時切換；亦內建 GitHub、Catppuccin、Nord、Dracula、One Dark 等開源配色（qt-themes）。")
-        theme_note.setWordWrap(True)
-        af.addRow(theme_note)
-        self.ui_font = QFontComboBox()
-        stored_family = self.db.get_setting("ui.font_family", "")
-        self.ui_font.setCurrentFont(QFont(stored_family) if stored_family else QApplication.font())
-        try:
-            stored_size = int(self.db.get_setting("ui.font_size", "") or 0)
-        except ValueError:
-            stored_size = 0
-        if not stored_size:
-            stored_size = self._default_ui_font_size()
-        self.ui_font_size = QSpinBox()
-        self.ui_font_size.setRange(8, 24)
-        self.ui_font_size.setSuffix(" pt")
-        self.ui_font_size.setValue(max(8, min(24, stored_size)))
-        self.chk_ui_font_auto = QCheckBox("隨裝置自動調整（建議）")
-        auto = self.db.get_setting("ui.font_auto", "1") == "1"
-        self.chk_ui_font_auto.setChecked(auto)
-        self.chk_ui_font_auto.setToolTip("使用系統預設字級，並隨 Windows 縮放／不同裝置自動調整；"
-                                        "取消後才使用右側自訂字級。")
-        self.ui_font_size.setEnabled(not auto)
-        if auto:
-            self.ui_font_size.blockSignals(True)
-            self.ui_font_size.setValue(self._default_ui_font_size())
-            self.ui_font_size.blockSignals(False)
-        self.ui_font.currentFontChanged.connect(lambda _f: self._apply_ui_font(save=True))
-        self.ui_font_size.valueChanged.connect(lambda _n: self._apply_ui_font(save=True))
-        self.chk_ui_font_auto.toggled.connect(self._ui_font_auto_changed)
-        size_row = QHBoxLayout()
-        size_row.addWidget(self.chk_ui_font_auto)
-        size_row.addWidget(self.ui_font_size)
-        size_row.addStretch(1)
-        af.addRow("介面字型", self.ui_font)
-        af.addRow("介面字級", size_row)
-        ui_note = QLabel("預設跟隨系統字級與 Windows 縮放；只影響程式介面（選單、按鈕、文章與設定），"
-                         "終端機字型由下方「終端機顯示」控制。")
-        ui_note.setWordWrap(True)
-        af.addRow(ui_note)
-        self.terminal_palette_combo = QComboBox()
-        for key, label in theme.TERMINAL_PALETTE_CHOICES:
-            self.terminal_palette_combo.addItem(label, key)
-        idx = self.terminal_palette_combo.findData(self._terminal_palette_choice)
-        self.terminal_palette_combo.setCurrentIndex(max(0, idx))
-        self.terminal_palette_combo.currentIndexChanged.connect(self._on_terminal_palette_combo)
-        af.addRow("終端機配色", self.terminal_palette_combo)
-        palette_note = QLabel("只影響終端機；「永遠深色」固定黑底，「跟隨主題」在淺色主題使用淺色配色。")
-        palette_note.setWordWrap(True)
-        af.addRow(palette_note)
-        self.chk_disguise = QCheckBox("偽裝模式（記事本外觀；照常用鍵盤瀏覽 PTT，停用圖片與連結）")
-        self.chk_disguise.setChecked(self.db.get_setting("ui.disguise", "0") == "1")
-        self.chk_disguise.toggled.connect(self._disguise_toggled)
-        af.addRow("", self.chk_disguise)
-        disguise_note = QLabel(
-            "開啟後視窗會變成 Windows 記事本樣式，可直接用鍵盤瀏覽 PTT 與發文（PTT 原生按鍵）；"
-            "未連線時按 Ctrl+O（或「檔案 > 開啟」）連到目前選定的端點，再直接在畫面上輸入帳號密碼；"
-            "未連線且有已載入的文章時，先顯示文章內容。圖片與連結都不會開啟。"
-            "按 Ctrl+Shift+D 或「檔案 > 結束」可回到正常模式。")
-        disguise_note.setWordWrap(True)
-        af.addRow(disguise_note)
-        lay.addWidget(ap)
-
-        bg = QGroupBox("連結與瀏覽器")
-        bf = QFormLayout(bg)
-        self.browser_combo = QComboBox()
-        self.browser_path = QLineEdit(self._browser_path_value)
-        self.browser_path.setPlaceholderText("自訂瀏覽器執行檔路徑（僅在「自訂執行檔」時使用）")
-        self.btn_browser_browse = QPushButton("瀏覽…")
-        self.btn_browser_detect = QPushButton("重新偵測")
-        row_b = QHBoxLayout()
-        row_b.addWidget(self.browser_path, 1)
-        row_b.addWidget(self.btn_browser_browse)
-        row_b.addWidget(self.btn_browser_detect)
-        self.chk_auto_image = QCheckBox("自動開啟圖片連結（終端機畫面）")
-        self.chk_auto_image.setChecked(self.db.get_setting("links.image_auto_open", "0") == "1")
-        self.lbl_auto_image_note = QLabel("預設關閉。自動開啟 https 圖片（imgur 等圖床，或 .jpg／.png 等副檔名），在主程式內顯示、不會另開瀏覽器；圖床會看到您的 IP，同一連線同一網址只開一次，且有每分鐘上限。")
-        self.lbl_auto_image_note.setWordWrap(True)
-        self.chk_hover_image = QCheckBox("滑鼠移到圖片連結時預覽")
-        self.chk_hover_image.setChecked(self.db.get_setting("links.image_hover_preview", "0") == "1")
-        self.lbl_hover_image_note = QLabel("預設關閉。停在終端機的圖片連結約 0.5 秒後，在游標旁顯示小 preview；移開即消失，同一張圖只下載一次。")
-        self.lbl_hover_image_note.setWordWrap(True)
-        self.chk_article_image = QCheckBox("文章內有圖片連結時直接顯示")
-        self.chk_article_image.setChecked(self.db.get_setting("links.article_images_open", "1") == "1")
-        self.lbl_article_image_note = QLabel("預設開啟；擷取時不會自動改動這個設定。圖床會看到您的 IP，不想自動載入請取消勾選。擷取文章後，把文章內的圖片（優先原始尺寸，已排除導覽列／廣告）直接顯示在文章下方；點縮圖可在程式內看大圖，不會另開瀏覽器。也可用「打包下載圖片」一次下載原圖。")
-        self.lbl_article_image_note.setWordWrap(True)
-        bf.addRow("瀏覽器", self.browser_combo)
-        bf.addRow("自訂路徑", row_b)
-        bf.addRow("", self.chk_auto_image)
-        bf.addRow("", self.lbl_auto_image_note)
-        bf.addRow("", self.chk_hover_image)
-        bf.addRow("", self.lbl_hover_image_note)
-        bf.addRow("", self.chk_article_image)
-        bf.addRow("", self.lbl_article_image_note)
-        self.term_image_mode = QComboBox()
-        for key, label in TERMINAL_IMAGE_MODES:
-            self.term_image_mode.addItem(label, key)
-        idx = self.term_image_mode.findData(self._term_image_mode)
-        self.term_image_mode.setCurrentIndex(max(0, idx))
-        self.term_image_note = QLabel(
-            "預設一般開圖。自動抓取 PTT 畫面中的 https 圖片連結（含被換行切斷的網址），顯示在終端機下方；"
-            "點縮圖可在程式內看大圖。圖床會看到您的 IP，不想自動載入請選「關閉」。")
-        self.term_image_note.setWordWrap(True)
-        bf.addRow("PTT 文章開圖", self.term_image_mode)
-        bf.addRow("", self.term_image_note)
-        lay.addWidget(bg)
-        self._browser_paths: dict[str, str] = {}
-        self._reload_browser_combo(self._browser_mode)
-        self.browser_combo.currentIndexChanged.connect(self._browser_mode_changed)
-        self.browser_path.editingFinished.connect(self._save_browser_path)
-        self.btn_browser_browse.clicked.connect(self._browse_browser)
-        self.btn_browser_detect.clicked.connect(self._detect_browsers)
-        self.chk_auto_image.toggled.connect(self._auto_image_toggled)
-        self.chk_hover_image.toggled.connect(self._hover_image_toggled)
-        self.chk_article_image.toggled.connect(self._article_images_toggled)
-        self.term_image_mode.currentIndexChanged.connect(lambda _i: self._terminal_image_mode_changed())
-        self._sync_browser_ui()
-
-        g = QGroupBox("終端機顯示")
-        form = QFormLayout(g)
-        self.set_font = QFontComboBox()
-        self.set_font.setCurrentFont(QFont(self.term.font_.family()))
-        self.set_size = QSpinBox()
-        self.set_size.setRange(8, 64)
-        self.set_size.setSuffix(" px")
-        self.set_size.setValue(self.term.font_.pixelSize())
-        self.set_fill = QCheckBox("自動符合視窗大小（填滿可視畫面；字型大小隨視窗自動調整，此時上方「字型大小」只在關閉此項時使用）")
-        self.set_fill.setChecked(self.term.fill)
-        self.set_stretch = QCheckBox("拉伸填滿（字元拉寬／拉高到完全沒有黑邊，字形會變形；關閉時維持字元比例並置中）")
-        self.set_stretch.setChecked(self.term.stretch)
-        self.btn_font_default = QPushButton("還原預設")
-        self.set_dfyuan = QPushButton("華康中圓體")
-        row_f = QHBoxLayout()
-        row_f.addWidget(self.set_font, 1)
-        row_f.addWidget(self.set_dfyuan)
-        form.addRow("字型", row_f)
-        form.addRow("字型大小", self.set_size)
-        form.addRow("", self.set_fill)
-        form.addRow("", self.set_stretch)
-        self.set_cursor_style = QComboBox()
-        for key, label in CURSOR_STYLES:
-            self.set_cursor_style.addItem(label, key)
-        saved_style = self.db.get_setting("ui.cursor_style", "outline")
-        self.set_cursor_style.setCurrentIndex(max(0, self.set_cursor_style.findData(saved_style)))
-        self.set_cursor_style.currentIndexChanged.connect(self._cursor_style_changed)
-        form.addRow("游標樣式", self.set_cursor_style)
-        self.chk_push_merge = QCheckBox("推文合併相同 ID（同一人連續多行推文只顯示一次 ID）")
-        self.chk_push_merge.setChecked(self.term.push_merge)
-        self.chk_push_merge.setToolTip("只改變顯示方式；複製文字時仍是完整的原始推文。")
-        self.chk_push_merge.toggled.connect(self._push_merge_toggled)
-        form.addRow("", self.chk_push_merge)
-        cursor_note = QLabel("可選外框、半透明實心、底線或細直線；立即套用到終端機。")
-        cursor_note.setWordWrap(True)
-        form.addRow(cursor_note)
-        form.addRow("", self.btn_font_default)
-        lay.addWidget(g)
-
-        mg = QGroupBox("滑鼠瀏覽（參考 PTT Star）")
-        mform = QFormLayout(mg)
-        self.mouse_combos: dict[str, QComboBox] = {}
-        for key, label in (("mouse.wheel", "滾輪"), ("mouse.right_wheel", "按住右鍵＋滾輪"),
-                           ("mouse.side", "滑鼠側鍵"), ("mouse.middle", "滑鼠中鍵"),
-                           ("mouse.left_click", "左鍵點列表")):
-            combo = QComboBox()
-            for value, text in mouse_map.SETTINGS[key][1]:
-                combo.addItem(text, value)
-            combo.setCurrentIndex(max(0, combo.findData(self.term.mouse[key])))
-            combo.currentIndexChanged.connect(lambda _i, k=key, c=combo: self._mouse_option_changed(k, c.currentData()))
-            self.mouse_combos[key] = combo
-            mform.addRow(label, combo)
-        mouse_note = QLabel("只會送出一般的方向鍵、PageUp／PageDown、Home／End 或 Enter，不會代按存檔或送出；"
-                            "自動輸入、登入輔助與貼上進行中會暫停。左鍵仍是選取文字與點連結，單按右鍵仍是複製／貼上選單。")
-        mouse_note.setWordWrap(True)
-        mform.addRow(mouse_note)
-        lay.addWidget(mg)
-
-        pg = QGroupBox("連線代理（跳板／VPN）")
-        pf = QFormLayout(pg)
-        self.proxy_kind = QComboBox()
-        for key, label in KINDS:
-            self.proxy_kind.addItem(label, key)
-        saved_kind = self.db.get_setting("proxy.kind", "none")
-        self.proxy_kind.setCurrentIndex(max(0, self.proxy_kind.findData(saved_kind)))
-        self.proxy_host = QLineEdit(self.db.get_setting("proxy.host", ""))
-        self.proxy_host.setPlaceholderText("127.0.0.1 或 proxy.example.com")
-        self.proxy_port = QSpinBox()
-        self.proxy_port.setRange(1, 65535)
-        try:
-            saved_port = int(self.db.get_setting("proxy.port", "") or 1080)
-        except ValueError:
-            saved_port = 1080
-        self.proxy_port.setValue(max(1, min(65535, saved_port)))
-        self.proxy_user = QLineEdit(self.db.get_setting("proxy.user", ""))
-        self.proxy_user.setPlaceholderText("選填")
-        self.proxy_password = QLineEdit()
-        self.proxy_password.setEchoMode(QLineEdit.EchoMode.Password)
-        self.proxy_password.setPlaceholderText("只保留在記憶體，不寫入資料庫")
-        proxy_row = QHBoxLayout()
-        proxy_row.addWidget(self.proxy_host, 1)
-        proxy_row.addWidget(QLabel("埠"))
-        proxy_row.addWidget(self.proxy_port)
-        pf.addRow("類型", self.proxy_kind)
-        pf.addRow("主機", proxy_row)
-        pf.addRow("帳號", self.proxy_user)
-        pf.addRow("密碼", self.proxy_password)
-        proxy_note = QLabel(
-            "只套用在 BBS 連線（WSS／Telnet）；文章擷取、更新、圖片下載與上傳仍直連。"
-            "PTT 會看到代理的對外 IP，代理端看得到連線目標與時間，請使用可信任的代理。"
-            "使用跳板可能違反 PTT 站規或觸發站方安全機制，帳號風險請自行承擔。"
-            "代理密碼不會寫入資料庫，程式重新啟動後需重新輸入；變更於下次連線生效。")
-        proxy_note.setWordWrap(True)
-        pf.addRow("", proxy_note)
-        lay.addWidget(pg)
-        self.proxy_kind.currentIndexChanged.connect(self._proxy_kind_changed)
-        self.proxy_host.editingFinished.connect(self._save_proxy_settings)
-        self.proxy_port.valueChanged.connect(lambda _v: self._save_proxy_settings())
-        self.proxy_user.editingFinished.connect(self._save_proxy_settings)
-        self._sync_proxy_ui()
-
-        hg = QGroupBox("連線紀錄")
-        hl = QHBoxLayout(hg)
-        self.lbl_history = QLabel()
-        self.lbl_history.setWordWrap(True)
-        self.btn_clear_history = QPushButton("清除連線紀錄")
-        self.btn_clear_history.clicked.connect(self._clear_conn_history)
-        hl.addWidget(QLabel("連線成功後，端點會記在上方「端點」下拉選單；只記位址，不記帳號密碼。"), 1)
-        hl.addWidget(self.lbl_history)
-        hl.addWidget(self.btn_clear_history)
-        lay.addWidget(hg)
-        self._sync_history_ui()
-
-        tg = QGroupBox("視窗與系統匣")
-        tl = QVBoxLayout(tg)
-        self.chk_tray_min = QCheckBox("最小化時縮到系統匣（工作列不顯示，從系統匣圖示還原）")
-        self.chk_tray_close = QCheckBox("按視窗關閉鈕（X）時縮到系統匣（要真正結束請在系統匣圖示按右鍵選「離開」）")
-        self.chk_keybar = QCheckBox("終端機下方顯示按鍵列（Esc、方向鍵、PgUp／PgDn、Home／End；筆電沒有這些鍵時使用）")
-        self.chk_keybar.setChecked(not self.keybar.isHidden())
-        self.chk_keybar.toggled.connect(self._keybar_toggled)
-        tl.addWidget(self.chk_keybar)
-        self.lbl_tray_note = QLabel("")
-        self.lbl_tray_note.setWordWrap(True)
-        tl.addWidget(self.chk_tray_min)
-        tl.addWidget(self.chk_tray_close)
-        tl.addWidget(self.lbl_tray_note)
-        lay.addWidget(tg)
-        self.chk_tray_min.setChecked(self.db.get_setting("tray.minimize", "0") == "1")
-        self.chk_tray_close.setChecked(self.db.get_setting("tray.close", "0") == "1")
-        self.chk_tray_min.toggled.connect(lambda _c: self._tray_settings_changed())
-        self.chk_tray_close.toggled.connect(lambda _c: self._tray_settings_changed())
-        lg = QGroupBox("PTT 登入小幫手（外部程式，獨立執行）")
-        ll_ = QVBoxLayout(lg)
-        lrow = QHBoxLayout()
-        self.pttlogin_path = QLineEdit(self.db.get_setting("pttlogin.path", "") or self._find_pttlogin())
-        self.pttlogin_path.setPlaceholderText("PttAutoLogin.exe 的完整路徑")
-        self.btn_pttlogin_browse = QPushButton("瀏覽…")
-        self.btn_pttlogin_open = QPushButton("開啟登入小幫手")
-        lrow.addWidget(self.pttlogin_path, 1)
-        lrow.addWidget(self.btn_pttlogin_browse)
-        lrow.addWidget(self.btn_pttlogin_open)
-        ll_.addLayout(lrow)
-        helper_note = QLabel("以獨立程式啟動，帳號密碼與排程仍由登入小幫手自己管理；本程式不讀取、不保存其帳密。")
-        helper_note.setWordWrap(True)
-        ll_.addWidget(helper_note)
-        lay.addWidget(lg)
-        self.btn_pttlogin_browse.clicked.connect(self._browse_pttlogin)
-        self.btn_pttlogin_open.clicked.connect(self.launch_pttlogin)
-        self.pttlogin_path.editingFinished.connect(lambda: self.db.set_setting("pttlogin.path", self.pttlogin_path.text().strip()))
-        ug = QGroupBox("更新")
-        ul = QVBoxLayout(ug)
-        self.lbl_update_status = QLabel(f"目前版本 {__version__}。從 GitHub Releases 檢查更新；攜帶版優先下載增量更新檔，安裝版下載 setup.exe。下載後會驗證 SHA-256，套用前一定先詢問。")
-        self.lbl_update_status.setWordWrap(True)
-        urow = QHBoxLayout()
-        self.btn_update_check = QPushButton("檢查更新")
-        self.btn_update_force = QPushButton("強制更新")
-        self.btn_update_manual = QPushButton("手動下載")
-        self.btn_update_folder = QPushButton("開啟更新資料夾")
-        for b in (self.btn_update_check, self.btn_update_force, self.btn_update_manual, self.btn_update_folder):
-            urow.addWidget(b)
-        urow.addStretch(1)
-        self.chk_auto_update = QCheckBox("啟動時自動檢查更新（只在背景查詢 GitHub，不下載、不執行）")
-        self.chk_auto_update.setChecked(self.db.get_setting("update.auto_check", "1") == "1")
-        self.update_progress = QProgressBar()
-        self.update_progress.setRange(0, 100)
-        self.update_progress.setValue(0)
-        self.update_progress.setVisible(False)
-        ul.addWidget(self.lbl_update_status)
-        ul.addLayout(urow)
-        ul.addWidget(self.chk_auto_update)
-        ul.addWidget(self.update_progress)
-        lay.addWidget(ug)
-        self.btn_update_check.clicked.connect(lambda: self.check_updates())
-        self.btn_update_force.clicked.connect(lambda: self.check_updates(force=True))
-        self.btn_update_manual.clicked.connect(self.open_manual_download)
-        self.btn_update_folder.clicked.connect(self.open_update_folder)
-        self.chk_auto_update.toggled.connect(lambda on: self.db.set_setting("update.auto_check", "1" if on else "0"))
-        dg = QGroupBox("資料位置")
-        dl = QVBoxLayout(dg)
-        self.lbl_data_path = QLabel(f"草稿與設定資料庫：{self.db.path}")
-        self.lbl_data_path.setWordWrap(True)
-        self.lbl_data_path.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        dl.addWidget(self.lbl_data_path)
-        drow = QHBoxLayout()
-        self.btn_data_folder = QPushButton("開啟資料資料夾")
-        self.btn_data_folder.clicked.connect(
-            lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.db.path.parent))))
-        self.btn_data_backup = QPushButton("備份資料…")
-        self.btn_data_backup.clicked.connect(self.backup_data)
-        drow.addWidget(self.btn_data_folder)
-        drow.addWidget(self.btn_data_backup)
-        drow.addStretch(1)
-        dl.addLayout(drow)
-        data_note = QLabel(
-            "可攜版資料在程式資料夾的 data/；若該位置不可寫入，會改用 %LOCALAPPDATA%\\PTTAutoPost\\data。"
-            "備份使用 SQLite 線上備份（包含 WAL 中已提交的資料）。還原時請先關閉程式、保留目前資料庫，"
-            "再以備份檔覆蓋 data\\pttpost.db。程式在升級資料庫結構前也會先保留備份。")
-        data_note.setWordWrap(True)
-        dl.addWidget(data_note)
-        lay.addWidget(dg)
-        sg = QGroupBox("贊助作者")
-        sl = QVBoxLayout(sg)
-        sponsor_note = QLabel("贊助出於自願，不影響任何功能；程式不會追蹤或上傳資料，只會在您按下按鈕時用預設瀏覽器開啟贊助頁。")
-        sponsor_note.setWordWrap(True)
-        self.btn_sponsor = QPushButton(SPONSOR_TEXT.strip() or "贊助作者")
-        self.btn_sponsor.clicked.connect(self._open_sponsor)
-        sl.addWidget(sponsor_note)
-        sl.addWidget(self.btn_sponsor)
-        self.sponsor_box = sg
-        sg.setVisible(bool(SPONSOR_URL.strip() and validate_http_url(SPONSOR_URL.strip())))
-        lay.addWidget(sg)
-        note = QLabel("終端機是等寬格線（80×24），中文字佔 2 格；建議使用 MingLiU、NSimSun 等等寬中文字型。變更會立即套用並儲存在本機，也可按「套用」一次確認並儲存。")
-        note.setWordWrap(True)
-        lay.addWidget(note)
-        apply_row = QHBoxLayout()
-        apply_row.addStretch(1)
-        self.btn_apply_settings = QPushButton("套用")
-        self.btn_apply_settings.setProperty("variant", "primary")
-        self.btn_apply_settings.setToolTip("套用目前所有設定、儲存到本機，並顯示成功訊息。")
-        apply_row.addWidget(self.btn_apply_settings)
-        lay.addLayout(apply_row)
-        lay.addStretch(1)
-        self.btn_apply_settings.clicked.connect(self.apply_settings)
-        self.set_font.currentFontChanged.connect(lambda _f: self._apply_terminal_settings())
-        self.set_size.valueChanged.connect(lambda _v: self._apply_terminal_settings())
-        self.set_fill.toggled.connect(lambda _c: self._apply_terminal_settings())
-        self.set_stretch.toggled.connect(lambda _c: self._apply_terminal_settings())
-        self.btn_font_default.clicked.connect(self._reset_terminal_settings)
-        self.set_dfyuan.clicked.connect(self.use_dfyuan)
-        self.settings_content = w
-        for label in w.findChildren(QLabel):
-            if label.wordWrap():                       # let CJK notes wrap instead of forcing a huge minimum width
-                label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-                label.setMinimumWidth(0)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setWidget(w)
-        return scroll
-
     def backup_data(self) -> None:
         default = self.db.path.with_name(f"PTTAutoPost-backup-{time.strftime('%Y%m%d-%H%M%S')}.db")
         path, _ = QFileDialog.getSaveFileName(self, "備份資料庫", str(default),
@@ -1583,7 +1218,7 @@ class MainWindow(DisguiseMixin, UpdateMixin, SitesMixin, TrayMixin, QMainWindow)
     def _notice(self, msg: str, level: str = "info"):
         self.statusBar().showMessage(msg, 20000)
         toast = getattr(self, "toast", None)
-        if toast is not None and self.isVisible() and not getattr(self, "_disguised", False):
+        if toast is not None and self.isVisible() and not getattr(self, "_disguise", False):
             toast.show_message(msg, level=level)
 
     def _error(self, msg: str):
@@ -1666,11 +1301,7 @@ class MainWindow(DisguiseMixin, UpdateMixin, SitesMixin, TrayMixin, QMainWindow)
             self.term.set_theme(self._terminal_theme_name())
         combo = getattr(self, "theme_combo", None)
         if combo is not None:
-            idx = combo.findData(choice)
-            if idx >= 0:
-                combo.blockSignals(True)
-                combo.setCurrentIndex(idx)
-                combo.blockSignals(False)
+            set_combo_data(combo, choice)
         for name in FIELDS:
             if hasattr(self, "state_lbl") and name in self.state_lbl:
                 self._paint_state(name)
@@ -1678,13 +1309,11 @@ class MainWindow(DisguiseMixin, UpdateMixin, SitesMixin, TrayMixin, QMainWindow)
             self._paint_parse_status()
         tcombo = getattr(self, "terminal_palette_combo", None)
         if tcombo is not None:
-            idx = tcombo.findData(self._terminal_palette_choice)
-            if idx >= 0:
-                tcombo.blockSignals(True)
-                tcombo.setCurrentIndex(idx)
-                tcombo.blockSignals(False)
+            set_combo_data(tcombo, self._terminal_palette_choice)
         if save:
             self.db.set_setting("ui.theme", choice)
+        if not getattr(self, "_disguise", False):
+            theme.apply_window_chrome(self, self._theme_data.is_dark)
         self._refresh_themed_icons()
 
     def _toggle_quick_theme(self) -> None:
@@ -1700,7 +1329,9 @@ class MainWindow(DisguiseMixin, UpdateMixin, SitesMixin, TrayMixin, QMainWindow)
             self.tabs.refresh_theme(t)
         if hasattr(self, "toast"):
             self.toast.set_theme(t)
-        for card_attr in ("_settings_header_card", "_drafts_header_card"):
+        if hasattr(self, "_refresh_settings_icons"):
+            self._refresh_settings_icons(t)
+        for card_attr in ("_drafts_header_card", "draft_preview_card", "_sites_list_card", "_sites_form_card"):
             card = getattr(self, card_attr, None)
             if card is not None:
                 card.refresh_icon(t.info)
@@ -1714,6 +1345,13 @@ class MainWindow(DisguiseMixin, UpdateMixin, SitesMixin, TrayMixin, QMainWindow)
             ("btn_open", icons.OPEN, t.on_info),
             ("btn_delete", icons.DELETE, t.error),
             ("btn_apply_settings", icons.SUCCESS, t.on_info),
+            ("btn_site_connect", icons.CONNECT, t.on_info),
+            ("btn_site_test", icons.TEST, t.text),
+            ("btn_site_copy", icons.COPY, t.text),
+            ("btn_site_add", icons.ADD, t.text),
+            ("btn_site_save", icons.SAVE, t.text),
+            ("btn_site_delete", icons.DELETE, t.error),
+            ("btn_update_check", icons.UPDATE, t.on_info),
         )
         for attr, icon_name, color in icon_bindings:
             btn = getattr(self, attr, None)
@@ -1799,7 +1437,8 @@ class MainWindow(DisguiseMixin, UpdateMixin, SitesMixin, TrayMixin, QMainWindow)
         ll.addWidget(self.parse_status)
         self.parse_warn = QPlainTextEdit()
         self.parse_warn.setReadOnly(True)
-        self.parse_warn.setFixedHeight(80)
+        self.parse_warn.setFixedHeight(76)
+        self.parse_warn.setVisible(False)
         ll.addWidget(self.parse_warn)
         brow = QHBoxLayout()
         self.board_combo = QComboBox()
@@ -1875,7 +1514,8 @@ class MainWindow(DisguiseMixin, UpdateMixin, SitesMixin, TrayMixin, QMainWindow)
         rl.addLayout(r1)
         self.issues = QPlainTextEdit()
         self.issues.setReadOnly(True)
-        self.issues.setFixedHeight(110)
+        self.issues.setFixedHeight(96)
+        self.issues.setVisible(False)
         rl.addWidget(self.issues)
 
         self.lbl_notes = QLabel("個人心得（與原文內文分開，會附在預覽中）")
@@ -2262,6 +1902,10 @@ class MainWindow(DisguiseMixin, UpdateMixin, SitesMixin, TrayMixin, QMainWindow)
         self._start_task("_task", FetchTask(url, self.chk_robots.isChecked()),
                          done=self._fetch_done, failed=self._fetch_failed)
 
+    def _set_parse_warn(self, text: str) -> None:
+        self.parse_warn.setPlainText(text)
+        self.parse_warn.setVisible(bool((text or "").strip()))
+
     def _fetch_failed(self, msg: str, detail: str):
         self._task = None
         self._busy = False
@@ -2271,7 +1915,7 @@ class MainWindow(DisguiseMixin, UpdateMixin, SitesMixin, TrayMixin, QMainWindow)
         self.parse_status.setText(f"擷取失敗：{msg}")
         self._parse_kind = "failed"
         self._paint_parse_status()
-        self.parse_warn.setPlainText("程式不會嘗試繞過登入、付費牆或存取限制。您可以改在瀏覽器取得內容後，手動貼到下方欄位。")
+        self._set_parse_warn("程式不會嘗試繞過登入、付費牆或存取限制。您可以改在瀏覽器取得內容後，手動貼到下方欄位。")
         log.info("fetch failed: %s | %s", msg, detail)
 
     def _form_snapshot(self) -> tuple:
@@ -2332,7 +1976,7 @@ class MainWindow(DisguiseMixin, UpdateMixin, SitesMixin, TrayMixin, QMainWindow)
         self.parse_status.setText(f"{text}{extra}｜內文 {len(res.body.value or '')} 字｜編碼 {fetched.charset}")
         self._parse_kind = res.status
         self._paint_parse_status()
-        self.parse_warn.setPlainText("\n".join(res.warnings) or "（沒有警告；仍請對照原網頁確認全文）")
+        self._set_parse_warn("\n".join(res.warnings) if res.warnings else "")
         self.preview_manual_reset()
         self.render_preview(force=True)
         self._dirty = True                                 # fetched content is not saved yet
@@ -2555,6 +2199,7 @@ class MainWindow(DisguiseMixin, UpdateMixin, SitesMixin, TrayMixin, QMainWindow)
         lines = [str(i) for i in issues] or ["通過基本檢查（標題、內文、編碼、控制字元、行寬）。"]
         lines.append(f"標題 {compose.byte_len(title)} bytes｜內文 {len(body.splitlines())} 行 / {compose.byte_len(body)} bytes")
         self.issues.setPlainText("\n".join(lines))
+        self.issues.setVisible(bool(issues) or bool(lines))
         return issues
 
     def _refuse_for_errors(self, issues: list[compose.Issue], part: str | None, action: str) -> bool:
@@ -2785,232 +2430,6 @@ class MainWindow(DisguiseMixin, UpdateMixin, SitesMixin, TrayMixin, QMainWindow)
         self._reload_signatures(self.db.active_signature_index)
         self._notice("簽名檔已刪除。")
         self._schedule_preview(False)
-
-    # ================================================================== drafts
-    def _build_drafts_tab(self) -> QWidget:
-        w = QWidget()
-        lay = QVBoxLayout(w)
-        lay.setContentsMargins(16, 14, 16, 14)
-        lay.setSpacing(10)
-        self._drafts_header_card = SectionCard(
-            "草稿箱",
-            "管理已儲存的發文與回覆草稿，支援即時關鍵字搜尋與雙擊快速開啟。",
-            icons.NAV_DRAFTS,
-            w,
-        )
-        row = QHBoxLayout()
-        row.setSpacing(8)
-        self.search = QLineEdit()
-        self.search.setPlaceholderText("搜尋標題、內文、心得、來源…")
-        self.search.setClearButtonEnabled(True)
-        row.addWidget(self.search, 1)
-        self.btn_open = QPushButton("開啟")
-        self.btn_open.setProperty("variant", "primary")
-        self.btn_delete = QPushButton("刪除")
-        self.btn_delete.setProperty("variant", "danger")
-        row.addWidget(self.btn_open)
-        row.addWidget(self.btn_delete)
-        self._drafts_header_card.body_layout.addLayout(row)
-        lay.addWidget(self._drafts_header_card)
-        self.draft_list = QListWidget()
-        self.draft_list.setAlternatingRowColors(True)
-        lay.addWidget(self.draft_list, 1)
-        self._search_timer = QTimer(self)                  # one LIKE query after typing pauses, not one per key
-        self._search_timer.setSingleShot(True)
-        self._search_timer.setInterval(250)
-        self._search_timer.timeout.connect(self.reload_drafts)
-        self.search.textChanged.connect(lambda _t: self._search_timer.start())
-        self.search.returnPressed.connect(self.reload_drafts)
-        self.btn_open.clicked.connect(self.open_selected)
-        self.draft_list.itemDoubleClicked.connect(lambda _i: self.open_selected())
-        self.btn_delete.clicked.connect(self.delete_selected)
-        return w
-
-    def reload_drafts(self):
-        self.draft_list.clear()
-        for d in self.db.list_drafts(self.search.text()):
-            ts = d["updated_at"].replace("T", " ").rstrip("Z")
-            it = QListWidgetItem(f"#{d['id']}  {d['post_title'] or d['title'] or '(無標題)'}    [{d['input_state']}]  {ts} UTC")
-            it.setData(Qt.ItemDataRole.UserRole, d["id"])
-            self.draft_list.addItem(it)
-
-    def new_draft(self):
-        if self._article_typer().running:
-            self._notice("輸入進行中，請先取消輸入再切換草稿。")
-            return
-        if self._busy:
-            self._notice("擷取進行中，請等擷取結束再切換草稿。")
-            return
-        if not self._confirm_unsaved("新增草稿"):
-            return
-        self._reset_article_fields()
-
-    def clear_all_fields(self):
-        if self._article_typer().running:
-            self._notice("輸入進行中，請先取消輸入再清除欄位。")
-            return
-        if self._busy:
-            self._notice("擷取進行中，請等擷取結束再清除欄位。")
-            return
-        if QMessageBox.question(self, "清除全部欄位",
-                                "確定要清除所有欄位、預覽與程式暫存狀態嗎？\n已儲存的草稿不會被刪除。",
-                                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
-            return
-        self._reset_article_fields()
-        self._notice("已清除所有欄位與預覽暫存；已儲存的草稿未刪除。")
-
-    def _reset_article_fields(self):
-        self._refresh_timer.stop()
-        self.draft_id = None
-        self._typing_target = None
-        self._typing_draft_id = None
-        self._article_image_urls = []
-        self._clear_article_images()
-        self._article_referer = ""
-        if hasattr(self, "btn_zip"):
-            self.btn_zip.setEnabled(False)
-        self.chk_nonempty.setChecked(False)
-        self._loading = True
-        try:
-            for f in FIELDS:
-                self.w[f].setText("")
-                self.states[f] = "missing"
-            self.body.setPlainText("")
-            self.notes.setPlainText("")
-            self.url_in.setText("")
-            self.chk_sig.setChecked(bool(self.db.signature.strip()))
-            self.chk_reply.setChecked(False)
-        finally:
-            self._loading = False
-        self._draft_sig = None
-        self._sync_sig_snapshot_ui()
-        self._last_result = None
-        self._preview_manual = False
-        self._update_reply_mode_ui()
-        self._update_money_estimate()
-        for f in FIELDS:
-            self._paint_state(f)
-        self.parse_status.setText("尚未擷取")
-        self._parse_kind = None
-        self._paint_parse_status()
-        self.parse_warn.setPlainText("")
-        self.chk_confirm.setChecked(False)
-        self.chk_retype.setChecked(False)
-        self.type_status.setText(TYPE_HELP)
-        self.lbl_draft.setText("未儲存")
-        self.render_preview(force=True)
-        self._dirty = False
-        self._update_type_buttons()
-
-    def save_draft(self) -> int | None:
-        title, _body = self.current_texts()
-        data = {f: self.w[f].text() for f in FIELDS}
-        data.update(board=self.current_board(), body=self.body.toPlainText(), notes=self.notes.toPlainText(), use_signature=self.chk_sig.isChecked(),
-                    signature_text=self._sig_text() if self.chk_sig.isChecked() else "",
-                    reply_mode=self._reply_mode(),
-                    preview_override=self.preview.toPlainText() if self._preview_manual else None,
-                    parse_status=self._last_result.status if self._last_result else "",
-                    body_status=self._last_result.body_status if self._last_result else "",
-                    field_states=",".join(f"{k}={v}" for k, v in self.states.items()))
-        try:
-            self.draft_id = self.db.save_draft(data, self.draft_id)
-        except ToolError as e:
-            self._error(f"儲存失敗：{e.message}")
-            return None
-        self._dirty = False
-        self.lbl_draft.setText(f"草稿 #{self.draft_id} 已儲存")
-        self.reload_drafts()
-        self._notice(f"草稿 #{self.draft_id} 已儲存。")
-        return self.draft_id
-
-    def open_selected(self):
-        it = self.draft_list.currentItem()
-        if it is None:
-            return
-        if self._article_typer().running:
-            self._notice("輸入進行中，請先取消輸入再切換草稿。")
-            return
-        if self._busy:
-            self._notice("擷取進行中，請等擷取結束再切換草稿。")
-            return
-        if not self._confirm_unsaved("開啟其他草稿"):
-            return
-        self.chk_nonempty.setChecked(False)
-        d = self.db.get_draft(it.data(Qt.ItemDataRole.UserRole))
-        if d is None:
-            self._notice("找不到該草稿。")
-            return
-        self.draft_id = d["id"]
-        self._article_image_urls = []                      # images belong to the previously fetched article
-        self._clear_article_images()
-        self._article_referer = ""
-        self.btn_zip.setEnabled(False)
-        self._loading = True
-        try:
-            self.chk_reply.blockSignals(True)
-            self.chk_reply.setChecked(bool(d.get("reply_mode", 0)))
-            self.chk_reply.blockSignals(False)
-            for f in FIELDS:
-                self.w[f].setText(d[f])
-            self.body.setPlainText(d["body"])
-            self.notes.setPlainText(d["notes"])
-            self.url_in.setText(d["url"])
-            self.chk_sig.setChecked(bool(d["use_signature"]))
-            snap = d.get("signature_text", "")
-            cur = compose.normalize(self.sig_edit.toPlainText())[0]
-            self._draft_sig = snap if (d["use_signature"] and snap.strip() and snap != cur) else None
-            self._sync_sig_snapshot_ui()
-            if d["board"]:
-                self._reload_boards(d["board"])
-            states = dict(kv.split("=", 1) for kv in d["field_states"].split(",") if "=" in kv)
-            for f in FIELDS:
-                self.states[f] = states.get(f, "edited" if d[f] else "missing")
-        finally:
-            self.chk_reply.blockSignals(False)
-            self._loading = False
-        self._update_reply_mode_ui()
-        self._last_result = None
-        for f in FIELDS:
-            self._paint_state(f)
-        self._update_money_estimate()
-        self.parse_status.setText(f"已載入草稿（原擷取狀態：{d['parse_status'] or '無'}／{d['body_status'] or '無'}）")
-        self._parse_kind = None
-        self._paint_parse_status()
-        self._preview_manual = False
-        if d["preview_override"]:
-            self._setting_preview = True
-            self.preview.setPlainText(d["preview_override"])
-            self._setting_preview = False
-            self._preview_manual = True
-            self.lbl_preview.setText("此草稿的預覽曾被手動修改，已還原。")
-        else:
-            self.render_preview(force=True)
-        self.chk_confirm.setChecked(False)
-        self.chk_retype.setChecked(False)
-        self.lbl_draft.setText(f"草稿 #{self.draft_id}（輸入狀態：{d['input_state']}）")
-        self.tabs.setCurrentIndex(0)
-        self._set_article_panel_visible(True)
-        self.article_tabs.setCurrentIndex(1)
-        self._update_type_buttons()
-
-    def delete_selected(self):
-        it = self.draft_list.currentItem()
-        if it is None:
-            return
-        did = it.data(Qt.ItemDataRole.UserRole)
-        if self._article_typer().running:
-            self._notice("輸入進行中，無法刪除草稿。")
-            return
-        if QMessageBox.question(self, "刪除草稿", f"確定刪除草稿 #{did}？此動作無法復原。") != QMessageBox.StandardButton.Yes:
-            return
-        self.db.delete_draft(did)
-        if self.draft_id == did:
-            # the row is gone: never offer to "save" (UPDATE) it again; the user chose to delete it
-            self.draft_id = None
-            self._dirty = False
-            self._reset_article_fields()
-        self.reload_drafts()
 
     # ================================================================== typing into PTT
     def _update_type_buttons(self):
@@ -3247,9 +2666,12 @@ class MainWindow(DisguiseMixin, UpdateMixin, SitesMixin, TrayMixin, QMainWindow)
             self.act_fullscreen.blockSignals(False)
             if self.isMinimized():
                 self._was_minimized = True
-            elif self._was_minimized:                     # taskbar restore: fill the screen
+                old_state = e.oldState()
+                self._was_maximized_before_min = bool(old_state & Qt.WindowState.WindowMaximized)
+            elif self._was_minimized:                     # taskbar restore: keep previous maximized state only
                 self._was_minimized = False
-                QTimer.singleShot(0, self.showMaximized)
+                if self._was_maximized_before_min:
+                    QTimer.singleShot(0, self.showMaximized)
         if (e.type() == QEvent.Type.WindowStateChange and self.isMinimized() and self._tray is not None
                 and self.chk_tray_min.isChecked()):
             QTimer.singleShot(0, self._to_tray)

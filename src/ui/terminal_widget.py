@@ -149,7 +149,6 @@ class TerminalWidget(QWidget):
         self._sel_anchor: tuple[int, int] | None = None
         self._sel_cursor: tuple[int, int] | None = None
         self._sel_rect = False
-        self._sel_selecting = False
         self._click_count = 0
         self._last_click_time = 0.0
         self._last_click_pos = QPointF()
