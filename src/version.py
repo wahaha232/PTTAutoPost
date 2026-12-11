@@ -24,10 +24,9 @@ CHANGELOG = [
         "parse-warning / check-issue boxes.",
         "Code review fixes & cleanup: fixed AttributeError on the sidebar Disguise button and "
         "suppressed ToastOverlay notifications while in disguise mode; added stream=True to "
-        "GitHub release checks so MAX_RELEASE_BYTES is enforced during download; preserved prior "
-        "window maximized state on restore; extracted SettingsMixin and DraftsMixin (~590 lines "
-        "removed from main_window.py); unified relative imports, deduplicated badge QSS, and "
-        "bundled qtawesome/QtPy license notices.",
+        "GitHub release checks so MAX_RELEASE_BYTES is enforced during download; extracted "
+        "SettingsMixin and DraftsMixin (~590 lines removed from main_window.py); unified relative "
+        "imports, deduplicated badge QSS, and bundled qtawesome/QtPy license notices.",
     ]),
     ("0.8.41", "2026/12/08", [
         "Redesigned the desktop UI with a left navigation rail (NavTabWidget), open-source "

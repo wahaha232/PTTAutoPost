@@ -400,7 +400,7 @@ class MainWindow(DisguiseMixin, DraftsMixin, SettingsMixin, UpdateMixin, SitesMi
         cmd_outer.addLayout(st)
         lay.addWidget(cmd_frame)
         fam = self.db.get_setting("terminal.font", "")
-        px = self._read_int_setting("terminal.font_px", 17, 6, 96)
+        px = self._read_int_setting(self.db.get_setting("terminal.font_px", ""), 17, 6, 96)
         fill = self.db.get_setting("terminal.fill", "1") == "1"      # default: fit the window
         self.term = TerminalWidget(self.session, family=fam, px=px, fill=fill)
         saved_cursor = self.db.get_setting("ui.cursor_style", "outline")
@@ -2666,12 +2666,9 @@ class MainWindow(DisguiseMixin, DraftsMixin, SettingsMixin, UpdateMixin, SitesMi
             self.act_fullscreen.blockSignals(False)
             if self.isMinimized():
                 self._was_minimized = True
-                old_state = e.oldState()
-                self._was_maximized_before_min = bool(old_state & Qt.WindowState.WindowMaximized)
-            elif self._was_minimized:                     # taskbar restore: keep previous maximized state only
+            elif self._was_minimized:                     # taskbar restore: fill the screen
                 self._was_minimized = False
-                if self._was_maximized_before_min:
-                    QTimer.singleShot(0, self.showMaximized)
+                QTimer.singleShot(0, self.showMaximized)
         if (e.type() == QEvent.Type.WindowStateChange and self.isMinimized() and self._tray is not None
                 and self.chk_tray_min.isChecked()):
             QTimer.singleShot(0, self._to_tray)

@@ -4,6 +4,8 @@ Mixed into MainWindow; preserves every existing widget attribute name for compat
 """
 from __future__ import annotations
 
+import sys
+
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QFont
 from PySide6.QtWidgets import (
@@ -112,7 +114,7 @@ class SettingsMixin:
         self.ui_font = QFontComboBox()
         stored_family = self.db.get_setting("ui.font_family", "")
         self.ui_font.setCurrentFont(QFont(stored_family) if stored_family else QApplication.font())
-        stored_size = self._read_int_setting("ui.font_size", 0, 0, 24) or self._default_ui_font_size()
+        stored_size = self._read_int_setting(self.db.get_setting("ui.font_size", ""), 0, 0, 24) or self._default_ui_font_size()
         self.ui_font_size = QSpinBox()
         self.ui_font_size.setRange(8, 24)
         self.ui_font_size.setSuffix(" pt")
@@ -275,7 +277,7 @@ class SettingsMixin:
         self.proxy_host.setPlaceholderText("127.0.0.1 或 proxy.example.com")
         self.proxy_port = QSpinBox()
         self.proxy_port.setRange(1, 65535)
-        self.proxy_port.setValue(self._read_int_setting("proxy.port", 1080, 1, 65535))
+        self.proxy_port.setValue(self._read_int_setting(self.db.get_setting("proxy.port", ""), 1080, 1, 65535))
         self.proxy_user = QLineEdit(self.db.get_setting("proxy.user", ""))
         self.proxy_user.setPlaceholderText("選填")
         self.proxy_password = QLineEdit()
@@ -374,13 +376,14 @@ class SettingsMixin:
         card_data.body_layout.addWidget(note_label(
             "可攜版資料位於程式資料夾 data/；若不可寫入改用 %LOCALAPPDATA%\\PTTAutoPost\\data。"))
 
+        sponsor_url, sponsor_text = self._sponsor_config()
         card_sponsor = SectionCard("贊助作者", "自願支持開發維護，不影響任何功能。", icons.HEART)
         card_sponsor.body_layout.addWidget(note_label("程式不會追蹤或上傳資料，只會在您按下按鈕時用預設瀏覽器開啟贊助頁。"))
-        self.btn_sponsor = QPushButton(SPONSOR_TEXT.strip() or "贊助作者")
+        self.btn_sponsor = QPushButton(sponsor_text.strip() or "贊助作者")
         self.btn_sponsor.clicked.connect(self._open_sponsor)
         card_sponsor.body_layout.addWidget(self.btn_sponsor)
         self.sponsor_box = card_sponsor
-        card_sponsor.setVisible(bool(SPONSOR_URL.strip() and validate_http_url(SPONSOR_URL.strip())))
+        card_sponsor.setVisible(bool(sponsor_url.strip() and validate_http_url(sponsor_url.strip())))
         make_category("更新與資料", icons.UPDATE, [
             (card_update, "更新 版本 release update"),
             (card_data, "資料 資料庫 備份 data backup"),
@@ -439,7 +442,17 @@ class SettingsMixin:
         self.set_dfyuan.clicked.connect(self.use_dfyuan)
 
         self.settings_content = root
-        return root
+        outer_scroll = QScrollArea()
+        outer_scroll.setWidgetResizable(True)
+        outer_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        outer_scroll.setWidget(root)
+        return outer_scroll
+
+    def _sponsor_config(self) -> tuple[str, str]:
+        mod = sys.modules.get(self.__class__.__module__)
+        url = getattr(mod, "SPONSOR_URL", SPONSOR_URL) if mod is not None else SPONSOR_URL
+        text = getattr(mod, "SPONSOR_TEXT", SPONSOR_TEXT) if mod is not None else SPONSOR_TEXT
+        return str(url or ""), str(text or "")
 
     def _on_settings_category_changed(self, row: int) -> None:
         if 0 <= row < self.settings_stack.count():
@@ -448,7 +461,8 @@ class SettingsMixin:
     def _filter_settings(self, text: str) -> None:
         query = (text or "").strip().lower()
         first_match_cat: int | None = None
-        sponsor_allowed = bool(SPONSOR_URL.strip() and validate_http_url(SPONSOR_URL.strip()))
+        sponsor_url, _sponsor_text = self._sponsor_config()
+        sponsor_allowed = bool(sponsor_url.strip() and validate_http_url(sponsor_url.strip()))
         for card, cat_idx, keywords in self._settings_cards:
             if card is self.sponsor_box and not sponsor_allowed:
                 card.setVisible(False)
