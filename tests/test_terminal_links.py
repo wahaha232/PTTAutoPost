@@ -1,4 +1,4 @@
-from PySide6.QtCore import QEvent, QPointF, Qt
+from PySide6.QtCore import QEvent, QPointF, QSize, Qt
 from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QApplication
 
@@ -81,3 +81,21 @@ def test_click_on_plain_text_does_not_open(qapp):
     term.mousePressEvent(mouse_event(QEvent.Type.MouseButtonPress, pos, Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton))
     term.mouseReleaseEvent(mouse_event(QEvent.Type.MouseButtonRelease, pos, Qt.MouseButton.LeftButton))
     assert activated == []
+
+def test_inline_image_is_drawn_under_its_link_and_click_opens_it(qapp, monkeypatch):
+    term = make_term("top\r\nhttps://i.imgur.com/a.jpg\r\nbottom")
+    link = next(link for link in term.links() if link.url.endswith("a.jpg"))
+    monkeypatch.setattr(term.inline_images._pool, "start", lambda task: None)
+    term.set_inline_images([(link.url, link.row, link.start_col, link.end_col)], QSize(96, 72))
+    rects = term._inline_image_rects()
+    assert len(rects) == 1 and rects[0][0] == link.url
+    rect = rects[0][1]
+    assert rect.top() >= term.oy + (link.row + 1) * term.ch
+    assert term.inline_image_at(rect.center()) == link.url
+    assert term._cell_at(rect.center()) is None        # the image band is not selectable text
+    activated = []
+    term.inlineImageActivated.connect(activated.append)
+    pos = rect.center()
+    term.mousePressEvent(mouse_event(QEvent.Type.MouseButtonPress, pos, Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton))
+    term.mouseReleaseEvent(mouse_event(QEvent.Type.MouseButtonRelease, pos, Qt.MouseButton.LeftButton))
+    assert activated == [link.url]

@@ -1,5 +1,5 @@
-from src.links import (Link, find_image_urls, find_links, is_article_image_url, is_auto_open_image_url,
-                       is_image_url, validate_http_url)
+from src.links import (Link, find_image_links, find_image_urls, find_links, is_article_image_url,
+                       is_auto_open_image_url, is_image_url, validate_http_url)
 from src.terminal.screen import Screen
 
 
@@ -114,3 +114,20 @@ def test_find_image_urls_does_not_join_a_complete_url_to_unrelated_text():
 def test_find_image_urls_ignores_non_images_and_http():
     s = make_screen("https://example.com/article http://i.imgur.com/a.jpg https://i.imgur.com/a.png")
     assert find_image_urls(s) == ["https://i.imgur.com/a.png"]
+
+def test_find_image_links_reports_terminal_position_for_inline_placement():
+    s = make_screen("see https://i.imgur.com/a.jpg")
+    links = find_image_links(s)
+    assert len(links) == 1
+    link = links[0]
+    assert (link.url, link.row, link.start_col, link.end_col) == (
+        "https://i.imgur.com/a.jpg", 0, 4, 4 + len(link.url))
+
+
+def test_find_image_links_anchors_a_wrapped_url_on_its_last_row():
+    target = "https://i.imgur.com/" + "a" * 70 + ".jpg"
+    s = Screen()
+    s.feed(target.encode("cp950"))
+    link = find_image_links(s)[0]
+    assert link.url == target and link.row == 1 and link.start_col == 0
+    assert link.end_col == len(target) - 80

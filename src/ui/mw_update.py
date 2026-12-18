@@ -178,7 +178,10 @@ class UpdateMixin:
 
     def _input_busy(self) -> bool:
         """Typing or pasting into PTT: quitting now would leave the article half typed."""
-        return bool(self.typer.running or getattr(self.term, "pasting", False))
+        panes = getattr(self, "_connection_panes", [])
+        if not panes:
+            return bool(self.typer.running or getattr(self.term, "pasting", False))
+        return any(p.typer.running or getattr(p.term, "pasting", False) for p in panes)
 
     def _apply_staged_update(self, staged: update.StagedUpdate) -> None:
         if not self._confirm_unsaved("套用更新並重新啟動"):

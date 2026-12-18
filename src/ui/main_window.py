@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox,
 
 from .. import boards, compose, conn_history, pttmoney, update
 from ..errors import ToolError
-from ..links import find_image_urls, is_auto_open_image_url, validate_http_url
+from ..links import find_image_links, find_image_urls, is_auto_open_image_url, validate_http_url
 from ..logging_setup import get_logger
 from ..net import hostkeys, shortener
 from ..net.client import DEFAULT_URL, State
@@ -84,6 +84,30 @@ def _mono() -> QFont:
     return f
 
 
+class ConnectionTab:
+    """Widgets, session and typing helper owned by one terminal connection tab."""
+
+    ATTRS = (
+        "url_box", "btn_connect", "btn_disconnect", "account", "password", "btn_login",
+        "btn_article_toggle", "lbl_conn", "lbl_login", "lbl_proxy", "term", "term_holder",
+        "term_images_box", "term_images_label", "btn_term_zip", "chk_term_all", "term_images",
+        "tb_font", "tb_size", "tb_fill", "tb_stretch", "tb_dfyuan", "btn_ptt_reload", "keybar",
+    )
+
+    def __init__(self, session: PttSession, typer: PostTyper):
+        self.session = session
+        self.typer = typer
+        self.page: QWidget | None = None
+        self.image_urls: list[str] = []
+        self.image_links: list[tuple[str, int, int, int]] = []
+        self.auto_opened: set[str] = set()
+        self.auto_open_times: deque[float] = deque()
+        self.pending_site_url: str | None = None
+        self.closed = False
+        for name in self.ATTRS:
+            setattr(self, name, None)
+
+
 class MainWindow(DisguiseMixin, DraftsMixin, SettingsMixin, UpdateMixin, SitesMixin, TrayMixin, QMainWindow):
     _FIELDS_REF = FIELDS
     _TYPE_HELP_REF = TYPE_HELP
@@ -96,6 +120,9 @@ class MainWindow(DisguiseMixin, DraftsMixin, SettingsMixin, UpdateMixin, SitesMi
         self.session = session or PttSession(self)
         self.session.client.host_key_check = self._verify_ssh_host_key
         self.session.client.ssh_known_hosts_path = data_dir() / "ssh_known_hosts"
+        self._connection_panes: list[ConnectionTab] = []
+        self._active_pane: ConnectionTab | None = None
+        self._conn_history = conn_history.parse(self.db.get_setting(conn_history.SETTING_KEY, "[]"))
         self.typer = PostTyper(self.session, self)
         self.draft_id: int | None = None
         self.states: dict[str, str] = {f: "missing" for f in FIELDS}
@@ -159,6 +186,7 @@ class MainWindow(DisguiseMixin, DraftsMixin, SettingsMixin, UpdateMixin, SitesMi
         self._article_image_urls: list[str] = []
         self._article_referer = ""
         self._term_image_urls: list[str] = []
+        self._term_image_links: list[tuple[str, int, int, int]] = []
         mode = self.db.get_setting("links.terminal_images_mode", "normal")
         self._term_image_mode = mode if mode in dict(TERMINAL_IMAGE_MODES) else "normal"
         self._term_image_timer = QTimer(self)
@@ -207,10 +235,6 @@ class MainWindow(DisguiseMixin, DraftsMixin, SettingsMixin, UpdateMixin, SitesMi
         self._central_stack.addWidget(self.disguise_view)
         self._central_stack.addWidget(self.disguise_terminal)
         self.setCentralWidget(self._central_stack)
-        self.term.linkActivated.connect(self._open_link)
-        self.term.linksChanged.connect(self._on_links_changed)
-        self.term.linkHovered.connect(self._on_link_hovered)
-        self.term.pasteStateChanged.connect(self._on_paste_state)
         self._apply_ui_font(save=False)
         self._update_money_estimate()
         self._apply_theme(self._theme_choice, save=False)
@@ -224,13 +248,6 @@ class MainWindow(DisguiseMixin, DraftsMixin, SettingsMixin, UpdateMixin, SitesMi
         self._refresh_timer.setSingleShot(True)
         self._refresh_timer.setInterval(350)
         self._refresh_timer.timeout.connect(self._auto_preview)
-        self.session.client.stateChanged.connect(self._on_conn_state)
-        self.session.loginChanged.connect(self._on_login_state)
-        self.session.notice.connect(self._notice)
-        self.session.screenChanged.connect(self._refresh_disguise_text)
-        self.typer.started.connect(self._typing_started)
-        self.typer.finished.connect(self._typing_finished)
-        self.typer.progress.connect(self._typing_progress)
         self.new_draft()
         self.db.recover_interrupted_inputs()               # before the first list load, so aborted runs show correctly
         self.reload_drafts()
@@ -267,6 +284,12 @@ class MainWindow(DisguiseMixin, DraftsMixin, SettingsMixin, UpdateMixin, SitesMi
         self.act_focus_terminal.triggered.connect(self._focus_terminal)
         self.addAction(self.act_focus_terminal)
         view.addAction(self.act_focus_terminal)
+        self.act_new_tab = QAction("新增終端機分頁", self)
+        self.act_new_tab.setShortcut(QKeySequence("Ctrl+T"))
+        self.act_new_tab.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
+        self.act_new_tab.triggered.connect(lambda: self.add_connection_tab())
+        self.addAction(self.act_new_tab)
+        view.addAction(self.act_new_tab)
         self.act_disguise = QAction("偽裝模式（記事本外觀）", self)
         self.act_disguise.setCheckable(True)
         self.act_disguise.setShortcut(QKeySequence("Ctrl+Shift+D"))
@@ -325,13 +348,30 @@ class MainWindow(DisguiseMixin, DraftsMixin, SettingsMixin, UpdateMixin, SitesMi
         self.term.setFocus(Qt.FocusReason.ShortcutFocusReason)
 
     def _build_terminal_article_tab(self) -> QWidget:
-        """One page: terminal on the left, the article panel on the right (collapsible)."""
+        """One page: terminal tabs on the left, the article panel on the right (collapsible)."""
         page = QWidget()
         lay = QVBoxLayout(page)
         lay.setContentsMargins(0, 0, 0, 0)
         self.main_splitter = QSplitter(Qt.Orientation.Horizontal)
         self.main_splitter.setChildrenCollapsible(False)
-        self.terminal_panel = self._build_terminal_tab()
+        self.terminal_panel = QWidget()
+        tpl = QVBoxLayout(self.terminal_panel)
+        tpl.setContentsMargins(0, 0, 0, 0)
+        tpl.setSpacing(0)
+        self.connection_tabs = QTabWidget()
+        self.connection_tabs.setTabsClosable(True)
+        self.connection_tabs.setMovable(True)
+        self.connection_tabs.tabCloseRequested.connect(self.close_connection_tab)
+        btn_add = QPushButton("＋ 新增分頁")
+        btn_add.setToolTip("新增終端機分頁，可同時登入 PTT／PTT2 或其他站台（Ctrl+T）")
+        btn_add.clicked.connect(lambda: self.add_connection_tab())
+        self.connection_tabs.setCornerWidget(btn_add, Qt.Corner.TopRightCorner)
+        tpl.addWidget(self.connection_tabs)
+        first = self._build_terminal_tab(session=self.session, typer=self.typer)
+        self._connection_panes.append(first)
+        self.connection_tabs.addTab(first.page, self._pane_title(first))
+        self._activate_pane(first)
+        self.connection_tabs.currentChanged.connect(self._on_connection_tab_changed)
         self.article_panel = self._build_article_tab()
         self.article_panel.setMinimumWidth(320)
         self.main_splitter.addWidget(self.terminal_panel)
@@ -345,8 +385,153 @@ class MainWindow(DisguiseMixin, DraftsMixin, SettingsMixin, UpdateMixin, SitesMi
         self._restore_article_panel_state()
         return page
 
-    def _build_terminal_tab(self) -> QWidget:
+    def _configure_session(self, session: PttSession) -> None:
+        session.client.host_key_check = self._verify_ssh_host_key
+        session.client.ssh_known_hosts_path = data_dir() / "ssh_known_hosts"
+
+    def _pane_url(self, pane: "ConnectionTab") -> str:
+        if pane.session.client.state is not State.DISCONNECTED and pane.session.client.url:
+            return pane.session.client.url
+        try:
+            return pane.url_box.currentText().strip()
+        except RuntimeError:
+            return ""
+
+    def _pane_title(self, pane: "ConnectionTab") -> str:
+        url = self._pane_url(pane)
+        host = (urlparse(url).hostname or "").lower()
+        if "ptt2" in host:
+            name = "PTT2"
+        elif "ptt" in host:
+            name = "PTT"
+        elif host:
+            name = host
+        else:
+            name = "新分頁"
+        st = pane.session.client.state
+        mark = "●" if st is State.CONNECTED else "◌" if st is State.CONNECTING else "○"
+        return f"{mark} {name}"
+
+    def _update_tab_title(self, pane: "ConnectionTab") -> None:
+        tabs = getattr(self, "connection_tabs", None)
+        if tabs is None or pane.page is None:
+            return
+        idx = tabs.indexOf(pane.page)
+        if idx >= 0:
+            tabs.setTabText(idx, self._pane_title(pane))
+            tabs.setTabToolTip(idx, self._pane_url(pane))
+
+    def _update_all_tab_titles(self) -> None:
+        for pane in getattr(self, "_connection_panes", []):
+            self._update_tab_title(pane)
+
+    def _bind_pane(self, pane: "ConnectionTab") -> None:
+        self.session = pane.session
+        self.typer = pane.typer
+        for name in ConnectionTab.ATTRS:
+            setattr(self, name, getattr(pane, name))
+
+    def _pane_for_page(self, page) -> "ConnectionTab | None":
+        return next((p for p in getattr(self, "_connection_panes", []) if p.page is page), None)
+
+    def _activate_pane(self, pane: "ConnectionTab") -> None:
+        old = getattr(self, "_active_pane", None)
+        if old is not None and old is not pane:
+            old.image_urls = list(getattr(self, "_term_image_urls", []))
+            old.image_links = list(getattr(self, "_term_image_links", []))
+            old.pending_site_url = getattr(self, "_pending_site_url", None)
+        self._active_pane = pane
+        self._bind_pane(pane)
+        self._term_image_urls = list(pane.image_urls)
+        self._term_image_links = list(pane.image_links)
+        self._pending_site_url = pane.pending_site_url
+        self._auto_opened = pane.auto_opened
+        self._auto_open_times = pane.auto_open_times
+        self._update_conn_widgets(pane, pane.session.client.state)
+        pane.lbl_login.setText(f"登入：{pane.session.login_state.value}")
+        self._set_badge(pane.lbl_login, "ok" if pane.session.login_state is Login.LOGGED_IN
+                        else ("warn" if pane.session.login_state is Login.LOGGING_IN else "muted"))
+        if hasattr(self, "proxy_kind"):
+            self._sync_proxy_ui()
+        if hasattr(self, "btn_term_zip"):
+            self._sync_term_zip_button()
+        if hasattr(self, "btn_type_body"):
+            self._update_type_buttons()
+        self._update_input_lock()
+        self._update_article_toggle_ui()
+        self._hide_hover_preview()
+        self._term_image_timer.stop()
+        if not getattr(self, "_disguise", False):
+            self._apply_terminal_images()
+        self._update_tab_title(pane)
+
+    def _on_connection_tab_changed(self, index: int) -> None:
+        tabs = getattr(self, "connection_tabs", None)
+        if tabs is None or index < 0:
+            return
+        pane = self._pane_for_page(tabs.widget(index))
+        if pane is not None:
+            self._activate_pane(pane)
+
+    def add_connection_tab(self, url: str = "") -> "ConnectionTab | None":
+        """Add an independent terminal tab so several BBS accounts/stations can stay logged in."""
+        if getattr(self, "_disguise", False):
+            self._notice("偽裝模式中無法新增分頁。")
+            return None
+        if not hasattr(self, "connection_tabs"):
+            return None
+        session = PttSession(self)
+        self._configure_session(session)
+        pane = self._build_terminal_tab(session=session)
+        if url:
+            pane.url_box.setEditText(url)
+        self._connection_panes.append(pane)
+        idx = self.connection_tabs.addTab(pane.page, self._pane_title(pane))
+        self.connection_tabs.setCurrentIndex(idx)
+        self._activate_pane(pane)
+        if hasattr(self, "_refresh_themed_icons"):
+            self._refresh_themed_icons()
+        self._notice(f"已新增終端機分頁（共 {len(self._connection_panes)} 個）。")
+        return pane
+
+    def close_connection_tab(self, index: int) -> None:
+        if len(getattr(self, "_connection_panes", [])) <= 1:
+            self._notice("至少需保留一個終端機分頁。")
+            return
+        tabs = self.connection_tabs
+        page = tabs.widget(index)
+        pane = self._pane_for_page(page)
+        if pane is None:
+            return
+        if pane.typer.running or getattr(pane.term, "pasting", False):
+            self._notice("此分頁正在自動輸入或貼上，暫時無法關閉。")
+            return
+        pane.term.cancel_paste()
+        pane.session.disconnect_()
+        pane.closed = True
+        pane.session.blockSignals(True)
+        pane.session.client.blockSignals(True)
+        pane.term.blockSignals(True)
+        pane.typer.blockSignals(True)
+        self._connection_panes.remove(pane)
+        tabs.removeTab(index)
+        page = pane.page
+        pane.page = None
+        if page is not None:
+            page.deleteLater()
+        self._update_all_tab_titles()
+        if tabs.currentIndex() >= 0:
+            self._on_connection_tab_changed(tabs.currentIndex())
+        elif self._connection_panes:
+            self._activate_pane(self._connection_panes[0])
+
+    def _build_terminal_tab(self, session: PttSession | None = None, typer: PostTyper | None = None) -> ConnectionTab:
+        session = session or PttSession(self)
+        if not hasattr(self, "_conn_history"):
+            self._conn_history = conn_history.parse(self.db.get_setting(conn_history.SETTING_KEY, "[]"))
+        pane = ConnectionTab(session, typer or PostTyper(session, self))
         w = QWidget()
+        pane.page = w
         lay = QVBoxLayout(w)
         lay.setContentsMargins(10, 10, 10, 8)
         lay.setSpacing(8)
@@ -357,116 +542,117 @@ class MainWindow(DisguiseMixin, DraftsMixin, SettingsMixin, UpdateMixin, SitesMi
         cmd_outer.setSpacing(6)
         bar = QHBoxLayout()
         bar.setSpacing(6)
-        self.url_box = QComboBox()
-        self.url_box.setEditable(True)
-        self.url_box.setMinimumWidth(175)
-        self.url_box.setToolTip("下拉可選最近連線過的端點（只記位址，不記帳號密碼）；可在「設定」清除。")
-        self._conn_history = conn_history.parse(self.db.get_setting(conn_history.SETTING_KEY, "[]"))
-        self._fill_url_box(DEFAULT_URL)
-        self.btn_connect = QPushButton("連線")
-        self.btn_connect.setProperty("variant", "primary")
-        self.btn_disconnect = QPushButton("斷線")
-        self.account = QLineEdit()
-        self.account.setPlaceholderText("PTT 帳號")
-        self.account.setFixedWidth(105)
-        self.password = QLineEdit()
-        self.password.setPlaceholderText("密碼（不儲存）")
-        self.password.setEchoMode(QLineEdit.EchoMode.Password)
-        self.password.setFixedWidth(140)
-        self.btn_login = QPushButton("登入")
-        self.btn_login.setProperty("variant", "primary")
-        self.btn_article_toggle = QPushButton("文章面板")
-        self.btn_article_toggle.setCheckable(True)
-        self.btn_article_toggle.setToolTip("顯示／收合文章面板（F12）")
-        self.btn_article_toggle.toggled.connect(self._set_article_panel_visible)
-        for x in (QLabel("端點"), self.url_box, self.btn_connect, self.btn_disconnect, v_divider(cmd_frame),
-                  QLabel("帳號"), self.account, self.password, self.btn_login, v_divider(cmd_frame),
-                  self.btn_article_toggle):
+        pane.url_box = QComboBox()
+        pane.url_box.setEditable(True)
+        pane.url_box.setMinimumWidth(175)
+        pane.url_box.setToolTip("下拉可選最近連線過的端點（只記位址，不記帳號密碼）；可在「設定」清除。")
+        self._fill_url_box(DEFAULT_URL, pane.url_box)
+        pane.btn_connect = QPushButton("連線")
+        pane.btn_connect.setProperty("variant", "primary")
+        pane.btn_disconnect = QPushButton("斷線")
+        pane.account = QLineEdit()
+        pane.account.setPlaceholderText("PTT 帳號")
+        pane.account.setFixedWidth(105)
+        pane.password = QLineEdit()
+        pane.password.setPlaceholderText("密碼（不儲存）")
+        pane.password.setEchoMode(QLineEdit.EchoMode.Password)
+        pane.password.setFixedWidth(140)
+        pane.btn_login = QPushButton("登入")
+        pane.btn_login.setProperty("variant", "primary")
+        pane.btn_article_toggle = QPushButton("文章面板")
+        pane.btn_article_toggle.setCheckable(True)
+        pane.btn_article_toggle.setToolTip("顯示／收合文章面板（F12）")
+        pane.btn_article_toggle.toggled.connect(self._set_article_panel_visible)
+        for x in (QLabel("端點"), pane.url_box, pane.btn_connect, pane.btn_disconnect, v_divider(cmd_frame),
+                  QLabel("帳號"), pane.account, pane.password, pane.btn_login, v_divider(cmd_frame),
+                  pane.btn_article_toggle):
             bar.addWidget(x)
         bar.addStretch(1)
         cmd_outer.addLayout(bar)
         st = QHBoxLayout()
         st.setSpacing(8)
-        self.lbl_conn = QLabel()
-        self.lbl_conn.setProperty("badge", "muted")
-        self.lbl_login = QLabel()
-        self.lbl_login.setProperty("badge", "muted")
-        self.lbl_proxy = QLabel()
-        self.lbl_proxy.setProperty("badge", "muted")
-        st.addWidget(self.lbl_conn)
-        st.addWidget(self.lbl_login)
-        st.addWidget(self.lbl_proxy)
+        pane.lbl_conn = QLabel()
+        pane.lbl_conn.setProperty("badge", "muted")
+        pane.lbl_login = QLabel()
+        pane.lbl_login.setProperty("badge", "muted")
+        pane.lbl_proxy = QLabel()
+        pane.lbl_proxy.setProperty("badge", "muted")
+        st.addWidget(pane.lbl_conn)
+        st.addWidget(pane.lbl_login)
+        st.addWidget(pane.lbl_proxy)
         st.addStretch(1)
         cmd_outer.addLayout(st)
         lay.addWidget(cmd_frame)
         fam = self.db.get_setting("terminal.font", "")
         px = self._read_int_setting(self.db.get_setting("terminal.font_px", ""), 17, 6, 96)
         fill = self.db.get_setting("terminal.fill", "1") == "1"      # default: fit the window
-        self.term = TerminalWidget(self.session, family=fam, px=px, fill=fill)
+        pane.term = TerminalWidget(session, family=fam, px=px, fill=fill)
         saved_cursor = self.db.get_setting("ui.cursor_style", "outline")
-        self.term.cursor_style = saved_cursor if saved_cursor in dict(CURSOR_STYLES) else "outline"
+        pane.term.cursor_style = saved_cursor if saved_cursor in dict(CURSOR_STYLES) else "outline"
         for key in mouse_map.SETTINGS:
-            self.term.mouse[key] = mouse_map.valid(key, self.db.get_setting(key, ""))
-        self.term.push_merge = self.db.get_setting("terminal.push_merge", "1") == "1"
-        self.term.set_stretch(self.db.get_setting("terminal.stretch", "0") == "1")
-        self.term.notice.connect(self._notice)
-        self.term_holder = QGridLayout()
-        self.term_holder.addWidget(self.term, 0, 0)
-        self._align_terminal()
-        lay.addLayout(self.term_holder, 1)
-        self.term_images_box = QWidget()
-        til = QVBoxLayout(self.term_images_box)
+            pane.term.mouse[key] = mouse_map.valid(key, self.db.get_setting(key, ""))
+        pane.term.push_merge = self.db.get_setting("terminal.push_merge", "1") == "1"
+        pane.term.set_stretch(self.db.get_setting("terminal.stretch", "0") == "1")
+        pane.term.set_theme(self._terminal_theme_name())
+        pane.term_holder = QGridLayout()
+        pane.term_holder.addWidget(pane.term, 0, 0)
+        alignment = Qt.AlignmentFlag(0) if pane.term.fill else Qt.AlignmentFlag.AlignCenter
+        pane.term_holder.setAlignment(pane.term, alignment)
+        lay.addLayout(pane.term_holder, 1)
+        pane.term_images_box = QWidget()
+        til = QVBoxLayout(pane.term_images_box)
         til.setContentsMargins(0, 2, 0, 0)
         til.setSpacing(2)
-        self.term_images_label = QLabel("PTT 文章圖片（點縮圖在程式內看大圖；圖床會看到您的 IP）")
-        self.btn_term_zip = QPushButton("打包下載圖片（ZIP）")
-        self.btn_term_zip.setToolTip("先選擇 ZIP 儲存路徑，再把目前畫面偵測到的圖片以原始網址下載成 .zip。")
-        self.btn_term_zip.clicked.connect(self.download_terminal_images)
-        self.chk_term_all = QCheckBox("全選")
-        self.chk_term_all.setChecked(True)
-        self.chk_term_all.setToolTip("勾選／取消全部圖片；也可以只勾縮圖左上角的方塊挑選要下載的圖片。")
-        self.chk_term_all.clicked.connect(lambda on: self.term_images.set_all_checked(on))
+        pane.term_images_label = QLabel("PTT 文章圖片（點圖片可在程式內看大圖；圖床會看到您的 IP）")
+        pane.btn_term_zip = QPushButton("打包下載圖片（ZIP）")
+        pane.btn_term_zip.setToolTip("先選擇 ZIP 儲存路徑，再把目前畫面偵測到的圖片以原始網址下載成 .zip。")
+        pane.btn_term_zip.clicked.connect(self.download_terminal_images)
+        pane.chk_term_all = QCheckBox("全選")
+        pane.chk_term_all.setChecked(True)
+        pane.chk_term_all.setToolTip("勾選／取消全部圖片；內文圖片會直接顯示在連結下方。")
+        pane.chk_term_all.clicked.connect(lambda on, p=pane: p.term_images.set_all_checked(on))
         tir = QHBoxLayout()
-        tir.addWidget(self.term_images_label, 1)
-        tir.addWidget(self.chk_term_all)
-        tir.addWidget(self.btn_term_zip)
+        tir.addWidget(pane.term_images_label, 1)
+        tir.addWidget(pane.chk_term_all)
+        tir.addWidget(pane.btn_term_zip)
         til.addLayout(tir)
         size, height = TERMINAL_IMAGE_SIZES.get(self._term_image_mode, TERMINAL_IMAGE_SIZES["normal"])
-        self.term_images = InlineImageStrip(thumb_size=size, strip_height=height, checkable=True)
-        self.term_images.checkedChanged.connect(self._sync_term_zip_button)
-        self.term_images.clicked.connect(self._open_terminal_image_full)
-        til.addWidget(self.term_images)
-        self.term_images_box.setVisible(False)
-        lay.addWidget(self.term_images_box)
+        pane.term_images = InlineImageStrip(pane.term_images_box, thumb_size=size, strip_height=height,
+                                            checkable=True)
+        pane.term_images.checkedChanged.connect(self._sync_term_zip_button)
+        pane.term_images.clicked.connect(self._open_terminal_image_full)
+        pane.term_images.setVisible(False)
+        pane.term_images_box.setVisible(False)
+        lay.addWidget(pane.term_images_box)
         fb_frame = QFrame(w)
         fb_frame.setObjectName("bottomToolBar")
         fb = QHBoxLayout(fb_frame)
         fb.setContentsMargins(10, 6, 10, 6)
         fb.setSpacing(8)
-        self.tb_font = QFontComboBox()
-        self.tb_font.setCurrentFont(QFont(self.term.font_.family()))
-        self.tb_font.setMaximumWidth(260)
-        self.tb_size = QSpinBox()
-        self.tb_size.setRange(8, 64)
-        self.tb_size.setSuffix(" px")
-        self.tb_size.setValue(self.term.font_.pixelSize())
-        self.tb_fill = QCheckBox("自動符合視窗大小")
-        self.tb_fill.setChecked(self.term.fill)
-        self.tb_stretch = QCheckBox("拉伸填滿")
-        self.tb_stretch.setToolTip("字元拉寬／拉高到完全填滿視窗（會變形）；關閉時維持字元比例並置中。")
-        self.tb_stretch.setChecked(self.term.stretch)
-        self.tb_dfyuan = QPushButton("華康中圓體")
-        self.btn_ptt_reload = QPushButton("重新載入文章")
-        self.btn_ptt_reload.setToolTip("送出 Ctrl+L，請 PTT 重新繪製目前畫面／文章（不會離開文章）；"
-                                       "圖片連結與畫面內容會重新解析。")
-        self.btn_ptt_reload.clicked.connect(self.reload_ptt_article)
-        for x in (QLabel("PTT 字型"), self.tb_font, self.tb_dfyuan, QLabel("大小"), self.tb_size, self.tb_fill,
-                  self.tb_stretch, self.btn_ptt_reload):
+        pane.tb_font = QFontComboBox()
+        pane.tb_font.setCurrentFont(QFont(pane.term.font_.family()))
+        pane.tb_font.setMaximumWidth(260)
+        pane.tb_size = QSpinBox()
+        pane.tb_size.setRange(8, 64)
+        pane.tb_size.setSuffix(" px")
+        pane.tb_size.setValue(pane.term.font_.pixelSize())
+        pane.tb_fill = QCheckBox("自動符合視窗大小")
+        pane.tb_fill.setChecked(pane.term.fill)
+        pane.tb_stretch = QCheckBox("拉伸填滿")
+        pane.tb_stretch.setToolTip("字元拉寬／拉高到完全填滿視窗（會變形）；關閉時維持字元比例並置中。")
+        pane.tb_stretch.setChecked(pane.term.stretch)
+        pane.tb_dfyuan = QPushButton("華康中圓體")
+        pane.btn_ptt_reload = QPushButton("重新載入文章")
+        pane.btn_ptt_reload.setToolTip("送出 Ctrl+L，請 PTT 重新繪製目前畫面／文章（不會離開文章）；"
+                                        "圖片連結與畫面內容會重新解析。")
+        pane.btn_ptt_reload.clicked.connect(self.reload_ptt_article)
+        for x in (QLabel("PTT 字型"), pane.tb_font, pane.tb_dfyuan, QLabel("大小"), pane.tb_size, pane.tb_fill,
+                  pane.tb_stretch, pane.btn_ptt_reload):
             fb.addWidget(x)
         fb.addStretch(1)
         lay.addWidget(fb_frame)
-        self.keybar = QWidget()
-        kb = QHBoxLayout(self.keybar)
+        pane.keybar = QWidget()
+        kb = QHBoxLayout(pane.keybar)
         kb.setContentsMargins(0, 0, 0, 0)
         kb.addWidget(QLabel("按鍵"))
         for label_, seq in (("Esc", b"\x1b"), ("←", b"\x1b[D"), ("↑", b"\x1b[A"), ("↓", b"\x1b[B"), ("→", b"\x1b[C"),
@@ -477,24 +663,180 @@ class MainWindow(DisguiseMixin, DraftsMixin, SettingsMixin, UpdateMixin, SitesMi
             b.clicked.connect(lambda _c=False, q=seq: self._send_key(q))
             kb.addWidget(b)
         kb.addStretch(1)
-        lay.addWidget(self.keybar)
-        self.keybar.setVisible(self._keybar_default())
-        self.tb_font.currentFontChanged.connect(lambda _f: self._apply_terminal_settings(bar=True))
-        self.tb_dfyuan.clicked.connect(self.use_dfyuan)
-        self.tb_size.valueChanged.connect(lambda _v: self._apply_terminal_settings(bar=True))
-        self.tb_fill.toggled.connect(lambda _c: self._apply_terminal_settings(bar=True))
-        self.tb_stretch.toggled.connect(lambda _c: self._apply_terminal_settings(bar=True))
-        self.btn_connect.clicked.connect(lambda: self._connect_bbs(self.url_box.currentText().strip() or DEFAULT_URL))
-        self.btn_disconnect.clicked.connect(self.session.disconnect_)
-        self.btn_login.clicked.connect(self._do_login)
-        self.password.returnPressed.connect(self._do_login)
-        return w
+        lay.addWidget(pane.keybar)
+        pane.keybar.setVisible(self._keybar_default())
+        pane.tb_font.currentFontChanged.connect(lambda _f: self._apply_terminal_settings(bar=True))
+        pane.tb_dfyuan.clicked.connect(self.use_dfyuan)
+        pane.tb_size.valueChanged.connect(lambda _v: self._apply_terminal_settings(bar=True))
+        pane.tb_fill.toggled.connect(lambda _c: self._apply_terminal_settings(bar=True))
+        pane.tb_stretch.toggled.connect(lambda _c: self._apply_terminal_settings(bar=True))
+        pane.btn_connect.clicked.connect(lambda _c=False, p=pane: self._connect_pane(p))
+        pane.btn_disconnect.clicked.connect(lambda _c=False, p=pane: p.session.disconnect_())
+        pane.btn_login.clicked.connect(lambda _c=False, p=pane: self._login_pane(p))
+        pane.password.returnPressed.connect(lambda p=pane: self._login_pane(p))
+        self._set_pane_signal_connections(pane)
+        self._update_conn_widgets(pane, pane.session.client.state)
+        pane.lbl_login.setText(f"登入：{pane.session.login_state.value}")
+        return pane
+
+    def _set_pane_signal_connections(self, pane: "ConnectionTab") -> None:
+        pane.term.linkActivated.connect(lambda url, p=pane: self._pane_link_activated(p, url))
+        pane.term.inlineImageActivated.connect(lambda url, p=pane: self._pane_inline_image_activated(p, url))
+        pane.term.linksChanged.connect(lambda links, p=pane: self._on_pane_links_changed(p, links))
+        pane.term.linkHovered.connect(lambda url, p=pane: self._on_pane_link_hovered(p, url))
+        pane.term.pasteStateChanged.connect(lambda on, p=pane: self._on_pane_paste_state(p, on))
+        pane.term.notice.connect(lambda msg, p=pane: self._pane_notice(p, msg))
+        pane.session.client.stateChanged.connect(lambda st, p=pane: self._on_pane_conn_state(p, st))
+        pane.session.loginChanged.connect(lambda st, p=pane: self._on_pane_login_state(p, st))
+        pane.session.notice.connect(lambda msg, p=pane: self._pane_notice(p, msg))
+        pane.session.screenChanged.connect(lambda p=pane: self._on_pane_screen_changed(p))
+        pane.typer.started.connect(lambda target, p=pane: self._on_pane_typing_started(p, target))
+        pane.typer.finished.connect(lambda ok, msg, p=pane: self._on_pane_typing_finished(p, ok, msg))
+        pane.typer.progress.connect(lambda i, n, p=pane: self._on_pane_typing_progress(p, i, n))
+
+    def _connect_pane(self, pane: "ConnectionTab") -> bool:
+        if pane is not getattr(self, "_active_pane", None):
+            self._activate_pane(pane)
+        return self._connect_bbs(pane.url_box.currentText().strip() or DEFAULT_URL)
+
+    def _login_pane(self, pane: "ConnectionTab") -> None:
+        if pane is not getattr(self, "_active_pane", None):
+            self._activate_pane(pane)
+        self._do_login()
+
+    def _update_conn_widgets(self, pane: "ConnectionTab", st: State) -> None:
+        pane.lbl_conn.setText(f"連線：{st.value}")
+        self._set_badge(
+            pane.lbl_conn,
+            "ok" if st is State.CONNECTED else ("warn" if st is State.CONNECTING else "muted"),
+        )
+        c = st is State.CONNECTED
+        pane.btn_connect.setEnabled(st is State.DISCONNECTED)
+        pane.btn_disconnect.setEnabled(st is not State.DISCONNECTED)
+        pane.btn_login.setEnabled(c and not getattr(pane.term, "pasting", False))
+
+    def _any_connected(self) -> bool:
+        panes = getattr(self, "_connection_panes", [])
+        if not panes:
+            return getattr(self, "session", None) is not None and self.session.client.state is State.CONNECTED
+        return any(p.session.client.state is State.CONNECTED for p in panes)
+
+    def _clear_pane_terminal_images(self, pane: "ConnectionTab") -> None:
+        pane.image_urls = []
+        pane.image_links = []
+        pane.term.clear_inline_images()
+        if pane.term_images is not None:
+            pane.term_images.clear()
+        if pane.term_images_box is not None:
+            pane.term_images_box.setVisible(False)
+
+    def _pane_notice(self, pane: "ConnectionTab", msg: str, level: str = "info") -> None:
+        if getattr(pane, "closed", False):
+            return
+        if pane is getattr(self, "_active_pane", None):
+            self._notice(msg, level)
+        else:
+            self._notice(f"[{self._pane_title(pane)}] {msg}", level)
+
+    def _pane_link_activated(self, pane: "ConnectionTab", url: str) -> None:
+        if getattr(pane, "closed", False):
+            return
+        if pane is getattr(self, "_active_pane", None):
+            self._open_link(url)
+
+    def _pane_inline_image_activated(self, pane: "ConnectionTab", url: str) -> None:
+        if getattr(pane, "closed", False):
+            return
+        if pane is getattr(self, "_active_pane", None):
+            self._open_terminal_image_full(url)
+
+    def _on_pane_links_changed(self, pane: "ConnectionTab", links) -> None:
+        if getattr(pane, "closed", False):
+            return
+        if pane is getattr(self, "_active_pane", None):
+            self._on_links_changed(links)
+
+    def _on_pane_link_hovered(self, pane: "ConnectionTab", url: str) -> None:
+        if getattr(pane, "closed", False):
+            return
+        if pane is getattr(self, "_active_pane", None):
+            self._on_link_hovered(url)
+
+    def _on_pane_paste_state(self, pane: "ConnectionTab", on: bool) -> None:
+        if getattr(pane, "closed", False):
+            return
+        if pane is getattr(self, "_active_pane", None):
+            self._on_paste_state(on)
+        else:
+            connected = pane.session.client.state is State.CONNECTED
+            pane.btn_login.setEnabled(connected and not on)
+
+    def _on_pane_screen_changed(self, pane: "ConnectionTab") -> None:
+        if getattr(pane, "closed", False):
+            return
+        if pane is getattr(self, "_active_pane", None):
+            self._refresh_disguise_text()
+
+    def _on_pane_typing_started(self, pane: "ConnectionTab", target: Target) -> None:
+        if getattr(pane, "closed", False):
+            return
+        if pane is getattr(self, "_active_pane", None):
+            self._typing_started(target)
+        else:
+            pane.term.locked = True
+
+    def _on_pane_typing_progress(self, pane: "ConnectionTab", i: int, n: int) -> None:
+        if getattr(pane, "closed", False):
+            return
+        if pane is getattr(self, "_active_pane", None):
+            self._typing_progress(i, n)
+
+    def _on_pane_typing_finished(self, pane: "ConnectionTab", ok: bool, msg: str) -> None:
+        if getattr(pane, "closed", False):
+            return
+        if pane is getattr(self, "_active_pane", None):
+            self._typing_finished(ok, msg)
+        else:
+            pane.term.locked = bool(pane.session.login_state is Login.LOGGING_IN)
+
+    def _on_pane_conn_state(self, pane: "ConnectionTab", st: State) -> None:
+        if getattr(pane, "closed", False):
+            return
+        if pane is getattr(self, "_active_pane", None):
+            self._on_conn_state(st)
+            return
+        self._update_conn_widgets(pane, st)
+        if st is State.CONNECTED:
+            self._record_connection(pane.session.client.url)
+            pane.auto_opened.clear()
+            pane.auto_open_times.clear()
+        elif st is State.DISCONNECTED:
+            self._clear_pane_terminal_images(pane)
+        self._update_tab_title(pane)
+        self._update_tray(self._any_connected())
+
+    def _on_pane_login_state(self, pane: "ConnectionTab", st: Login) -> None:
+        if getattr(pane, "closed", False):
+            return
+        if pane is getattr(self, "_active_pane", None):
+            self._on_login_state(st)
+            return
+        pane.lbl_login.setText(f"登入：{st.value}")
+        self._set_badge(
+            pane.lbl_login,
+            "ok" if st is Login.LOGGED_IN else ("warn" if st is Login.LOGGING_IN else "muted"),
+        )
+        pane.term.locked = bool(pane.typer.running or pane.session.login_state is Login.LOGGING_IN)
+        self._update_tab_title(pane)
 
     def _align_terminal(self):
         """Fixed-size terminal is centred; in fill mode it takes the whole area."""
-        alignment = Qt.AlignmentFlag(0) if self.term.fill else Qt.AlignmentFlag.AlignCenter
-        self.term_holder.setAlignment(self.term, alignment)
-        if hasattr(self, "disguise_terminal_layout"):
+        for pane in getattr(self, "_connection_panes", []):
+            if pane.term is not None and pane.term_holder is not None:
+                alignment = Qt.AlignmentFlag(0) if pane.term.fill else Qt.AlignmentFlag.AlignCenter
+                pane.term_holder.setAlignment(pane.term, alignment)
+        if hasattr(self, "disguise_terminal_layout") and getattr(self, "term", None) is not None:
+            alignment = Qt.AlignmentFlag(0) if self.term.fill else Qt.AlignmentFlag.AlignCenter
             self.disguise_terminal_layout.setAlignment(self.term, alignment)
 
     # ================================================================== article panel layout
@@ -576,7 +918,9 @@ class MainWindow(DisguiseMixin, DraftsMixin, SettingsMixin, UpdateMixin, SitesMi
 
     def _update_article_toggle_ui(self) -> None:
         on = not getattr(self, "_article_collapsed", True)
-        for widget in (getattr(self, "btn_article_toggle", None), getattr(self, "act_toggle_article", None)):
+        widgets = [getattr(self, "btn_article_toggle", None), getattr(self, "act_toggle_article", None)]
+        widgets.extend(p.btn_article_toggle for p in getattr(self, "_connection_panes", []))
+        for widget in widgets:
             if widget is not None:
                 widget.blockSignals(True)
                 widget.setChecked(on)
@@ -636,14 +980,23 @@ class MainWindow(DisguiseMixin, DraftsMixin, SettingsMixin, UpdateMixin, SitesMi
         self._save_proxy_settings()
         return config
 
-    def _fill_url_box(self, text: str) -> None:
+    def _fill_url_box(self, text: str, box: QComboBox | None = None) -> None:
         """Default endpoint plus the recent ones (most recent first); the typed text is kept as is."""
-        self.url_box.blockSignals(True)
-        self.url_box.clear()
+        box = box if box is not None else getattr(self, "url_box", None)
+        if box is None:
+            return
+        box.blockSignals(True)
+        box.clear()
         for url in dict.fromkeys(self._conn_history + [DEFAULT_URL]):
-            self.url_box.addItem(url)
-        self.url_box.setEditText(text)
-        self.url_box.blockSignals(False)
+            box.addItem(url)
+        box.setEditText(text)
+        box.blockSignals(False)
+
+    def _all_url_boxes(self) -> list[QComboBox]:
+        boxes = [p.url_box for p in getattr(self, "_connection_panes", []) if p.url_box is not None]
+        if not boxes and hasattr(self, "url_box"):
+            boxes = [self.url_box]
+        return boxes
 
     def _record_connection(self, url: str) -> None:
         history = conn_history.add(self._conn_history, url)
@@ -651,13 +1004,15 @@ class MainWindow(DisguiseMixin, DraftsMixin, SettingsMixin, UpdateMixin, SitesMi
             return
         self._conn_history = history
         self.db.set_setting(conn_history.SETTING_KEY, conn_history.dump(history))
-        self._fill_url_box(self.url_box.currentText())
+        for box in self._all_url_boxes():
+            self._fill_url_box(box.currentText(), box)
         self._sync_history_ui()
 
     def _clear_conn_history(self) -> None:
         self._conn_history = []
         self.db.set_setting(conn_history.SETTING_KEY, "[]")
-        self._fill_url_box(self.url_box.currentText())
+        for box in self._all_url_boxes():
+            self._fill_url_box(box.currentText(), box)
         self._sync_history_ui()
         self._notice("已清除連線紀錄。")
 
@@ -950,8 +1305,19 @@ class MainWindow(DisguiseMixin, DraftsMixin, SettingsMixin, UpdateMixin, SitesMi
         self._term_image_mode = mode
         self.db.set_setting("links.terminal_images_mode", mode)
         size, height = TERMINAL_IMAGE_SIZES.get(mode, TERMINAL_IMAGE_SIZES["normal"])
-        self.term_images.configure(size, height)
-        self._clear_terminal_images()
+        self._term_image_timer.stop()
+        for pane in getattr(self, "_connection_panes", []):
+            if pane.term_images is not None:
+                pane.term_images.configure(size, height)
+                pane.term_images.clear()
+            if pane.term is not None:
+                pane.term.clear_inline_images()
+            if pane.term_images_box is not None:
+                pane.term_images_box.setVisible(False)
+            pane.image_urls = []
+            pane.image_links = []
+        self._term_image_urls = []
+        self._term_image_links = []
         if mode == "off":
             self._notice("已關閉 PTT 文章開圖。")
             return
@@ -970,21 +1336,37 @@ class MainWindow(DisguiseMixin, DraftsMixin, SettingsMixin, UpdateMixin, SitesMi
                 or not hasattr(self, "term_images")):
             self._clear_terminal_images()
             return
-        urls = find_image_urls(self.term.s.screen)
-        if urls == self._term_image_urls:
+        images = find_image_links(self.term.s.screen)
+        links = [(img.url, img.row, img.start_col, img.end_col) for img in images]
+        if links == self._term_image_links:
             return
-        self._term_image_urls = urls
-        if not urls:
+        self._term_image_links = links
+        self._term_image_urls = [img.url for img in images]
+        pane = getattr(self, "_active_pane", None)
+        if pane is not None:
+            pane.image_links = list(links)
+            pane.image_urls = list(self._term_image_urls)
+        if not links:
+            self.term.clear_inline_images()
             self.term_images.clear()
             self.term_images_box.setVisible(False)
             return
-        self.term_images.set_images(urls)
+        size, _height = TERMINAL_IMAGE_SIZES.get(self._term_image_mode, TERMINAL_IMAGE_SIZES["normal"])
+        self.term.set_inline_images(links, size)
+        self.term_images.set_images(self._term_image_urls, fetch=False, show=False)
         self.term_images_box.setVisible(True)
         self._sync_term_zip_button()
 
     def _clear_terminal_images(self) -> None:
         self._term_image_timer.stop()
         self._term_image_urls = []
+        self._term_image_links = []
+        pane = getattr(self, "_active_pane", None)
+        if pane is not None:
+            pane.image_urls = []
+            pane.image_links = []
+        if hasattr(self, "term"):
+            self.term.clear_inline_images()
         if hasattr(self, "term_images"):
             self.term_images.clear()
             self.term_images_box.setVisible(False)
@@ -1057,26 +1439,46 @@ class MainWindow(DisguiseMixin, DraftsMixin, SettingsMixin, UpdateMixin, SitesMi
     def _cursor_style_changed(self, _index: int) -> None:
         style = self.set_cursor_style.currentData()
         style = style if style in dict(CURSOR_STYLES) else "outline"
-        self.term.cursor_style = style
-        self.term.update()
+        for pane in getattr(self, "_connection_panes", []):
+            if pane.term is not None:
+                pane.term.cursor_style = style
+                pane.term.update()
         self.db.set_setting("ui.cursor_style", style)
         self._notice(f"終端機游標樣式已設為「{dict(CURSOR_STYLES).get(style, style)}」。")
 
+    def _sync_terminal_setting_widgets(self, fam: str, px: int, fill: bool, stretch: bool) -> None:
+        groups = [(self.set_font, self.set_size, self.set_fill, self.set_stretch)]
+        if hasattr(self, "tb_font"):
+            groups.append((self.tb_font, self.tb_size, self.tb_fill, self.tb_stretch))
+        for pane in getattr(self, "_connection_panes", []):
+            if pane.tb_font is not None:
+                groups.append((pane.tb_font, pane.tb_size, pane.tb_fill, pane.tb_stretch))
+        seen = set()
+        for group in groups:
+            if any(w is None for w in group) or id(group[0]) in seen:
+                continue
+            seen.add(id(group[0]))
+            for wdg in group:
+                wdg.blockSignals(True)
+            group[0].setCurrentFont(QFont(fam))
+            group[1].setValue(px)
+            group[2].setChecked(fill)
+            group[3].setChecked(stretch)
+            for wdg in group:
+                wdg.blockSignals(False)
+
     def _apply_terminal_settings(self, bar: bool = False):
-        src = (self.tb_font, self.tb_size, self.tb_fill, self.tb_stretch) if bar else (self.set_font, self.set_size, self.set_fill, self.set_stretch)
-        dst = (self.set_font, self.set_size, self.set_fill, self.set_stretch) if bar else (self.tb_font, self.tb_size, self.tb_fill, self.tb_stretch)
+        if bar and hasattr(self, "tb_font"):
+            src = (self.tb_font, self.tb_size, self.tb_fill, self.tb_stretch)
+        else:
+            src = (self.set_font, self.set_size, self.set_fill, self.set_stretch)
         fam, px, fill, stretch = src[0].currentFont().family(), src[1].value(), src[2].isChecked(), src[3].isChecked()
-        for wdg in dst:
-            wdg.blockSignals(True)
-        dst[0].setCurrentFont(QFont(fam))
-        dst[1].setValue(px)
-        dst[2].setChecked(fill)
-        dst[3].setChecked(stretch)
-        for wdg in dst:
-            wdg.blockSignals(False)
-        self.term.apply_font(fam, px)
-        self.term.set_stretch(stretch)
-        self.term.set_fill(fill)
+        self._sync_terminal_setting_widgets(fam, px, fill, stretch)
+        for pane in getattr(self, "_connection_panes", []):
+            if pane.term is not None:
+                pane.term.apply_font(fam, px)
+                pane.term.set_stretch(stretch)
+                pane.term.set_fill(fill)
         self._align_terminal()
         self.db.set_setting("terminal.font", fam)
         self.db.set_setting("terminal.font_px", str(px))
@@ -1112,7 +1514,9 @@ class MainWindow(DisguiseMixin, DraftsMixin, SettingsMixin, UpdateMixin, SitesMi
         self._apply_theme(self.theme_combo.currentData() or "system")
         palette = self.terminal_palette_combo.currentData()
         self._terminal_palette_choice = palette if palette in theme.TERMINAL_PALETTE_KEYS else "dark"
-        self.term.set_theme(self._terminal_theme_name())
+        for pane in getattr(self, "_connection_panes", []):
+            if pane.term is not None:
+                pane.term.set_theme(self._terminal_theme_name())
         self.db.set_setting("ui.terminal_palette", self._terminal_palette_choice)
         self._browser_mode_changed(self.browser_combo.currentIndex())
         self._save_browser_path()
@@ -1126,8 +1530,10 @@ class MainWindow(DisguiseMixin, DraftsMixin, SettingsMixin, UpdateMixin, SitesMi
         self._apply_terminal_settings()
         style = self.set_cursor_style.currentData()
         style = style if style in dict(CURSOR_STYLES) else "outline"
-        self.term.cursor_style = style
-        self.term.update()
+        for pane in getattr(self, "_connection_panes", []):
+            if pane.term is not None:
+                pane.term.cursor_style = style
+                pane.term.update()
         self.db.set_setting("ui.cursor_style", style)
         self._tray_settings_changed()
         self.db.set_setting("pttlogin.path", self.pttlogin_path.text().strip())
@@ -1167,24 +1573,27 @@ class MainWindow(DisguiseMixin, DraftsMixin, SettingsMixin, UpdateMixin, SitesMi
         lbl.style().polish(lbl)
 
     def _on_conn_state(self, st: State):
-        self.lbl_conn.setText(f"連線：{st.value}")
-        self._set_badge(
-            self.lbl_conn,
-            "ok" if st is State.CONNECTED else ("warn" if st is State.CONNECTING else "muted"),
-        )
+        pane = getattr(self, "_active_pane", None)
+        if pane is not None:
+            self._update_conn_widgets(pane, st)
+        else:
+            self.lbl_conn.setText(f"連線：{st.value}")
+            c = st is State.CONNECTED
+            self.btn_connect.setEnabled(st is State.DISCONNECTED)
+            self.btn_disconnect.setEnabled(st is not State.DISCONNECTED)
+            self.btn_login.setEnabled(c and not self._paste_active())
         c = st is State.CONNECTED
-        self.btn_connect.setEnabled(st is State.DISCONNECTED)
-        self.btn_disconnect.setEnabled(st is not State.DISCONNECTED)
         self._sync_disguise_open(st)
-        self.btn_login.setEnabled(c and not self._paste_active())
         if st is State.CONNECTED:
             self._record_connection(self.session.client.url)      # the endpoint actually reached (incl. SSH fallback)
             self._auto_opened.clear()
             self._auto_open_times.clear()
-        self._update_tray(c)
+        self._update_tray(self._any_connected())
         self._update_type_buttons()
         if st is State.DISCONNECTED:
             self._clear_terminal_images()
+        if pane is not None:
+            self._update_tab_title(pane)
         if st is State.DISCONNECTED and self._pending_site_url:
             url, self._pending_site_url = self._pending_site_url, None
             self._connect_bbs(url)
@@ -1212,6 +1621,8 @@ class MainWindow(DisguiseMixin, DraftsMixin, SettingsMixin, UpdateMixin, SitesMi
             "ok" if st is Login.LOGGED_IN else ("warn" if st is Login.LOGGING_IN else "muted"),
         )
         self._update_type_buttons()
+        if getattr(self, "_active_pane", None) is not None:
+            self._update_tab_title(self._active_pane)
         if st is Login.LOGGED_IN and hasattr(self, "term"):
             self._on_links_changed(self.term.links())
 
@@ -1260,9 +1671,11 @@ class MainWindow(DisguiseMixin, DraftsMixin, SettingsMixin, UpdateMixin, SitesMi
             app.setFont(font)
             # QApplication.setFont() only affects widgets created afterwards, so push the
             # font to every existing widget as well (the terminal has its own font setting).
-            skip = getattr(self, "term", None)
+            terms = [p.term for p in getattr(self, "_connection_panes", []) if p.term is not None]
+            if not terms and getattr(self, "term", None) is not None:
+                terms = [self.term]
             for widget in app.allWidgets():
-                if skip is not None and (widget is skip or skip.isAncestorOf(widget)):
+                if any(widget is t or t.isAncestorOf(widget) for t in terms):
                     continue
                 widget.setFont(font)
                 widget.updateGeometry()
@@ -1297,8 +1710,9 @@ class MainWindow(DisguiseMixin, DraftsMixin, SettingsMixin, UpdateMixin, SitesMi
         app = QApplication.instance()
         if app is not None:
             theme.apply_theme(app, self._theme_name)
-        if hasattr(self, "term"):
-            self.term.set_theme(self._terminal_theme_name())
+        for pane in getattr(self, "_connection_panes", []):
+            if pane.term is not None:
+                pane.term.set_theme(self._terminal_theme_name())
         combo = getattr(self, "theme_combo", None)
         if combo is not None:
             set_combo_data(combo, choice)
@@ -1357,11 +1771,26 @@ class MainWindow(DisguiseMixin, DraftsMixin, SettingsMixin, UpdateMixin, SitesMi
             btn = getattr(self, attr, None)
             if btn is not None:
                 btn.setIcon(icons.icon(icon_name, color=color, color_disabled=t.muted))
+        pane_icons = (
+            ("btn_connect", icons.CONNECT, t.on_info),
+            ("btn_disconnect", icons.DISCONNECT, t.text),
+            ("btn_login", icons.LOGIN, t.on_info),
+            ("btn_article_toggle", icons.ARTICLE_PANEL, t.text),
+            ("btn_ptt_reload", icons.RELOAD, t.text),
+            ("btn_term_zip", icons.ZIP, t.text),
+        )
+        for pane in getattr(self, "_connection_panes", []):
+            for attr, icon_name, color in pane_icons:
+                btn = getattr(pane, attr, None)
+                if btn is not None:
+                    btn.setIcon(icons.icon(icon_name, color=color, color_disabled=t.muted))
 
     def _on_terminal_palette_combo(self, _index: int) -> None:
         choice = self.terminal_palette_combo.currentData()
         self._terminal_palette_choice = choice if choice in theme.TERMINAL_PALETTE_KEYS else "dark"
-        self.term.set_theme(self._terminal_theme_name())
+        for pane in getattr(self, "_connection_panes", []):
+            if pane.term is not None:
+                pane.term.set_theme(self._terminal_theme_name())
         self.db.set_setting("ui.terminal_palette", self._terminal_palette_choice)
         self._notice(f"終端機配色已設為「{theme.TERMINAL_PALETTE_LABELS[self._terminal_palette_choice]}」。")
 
@@ -2597,7 +3026,9 @@ class MainWindow(DisguiseMixin, DraftsMixin, SettingsMixin, UpdateMixin, SitesMi
 
     def _keybar_toggled(self, on: bool) -> None:
         self.db.set_setting("ui.keybar", "1" if on else "0")
-        self.keybar.setVisible(on)
+        for pane in getattr(self, "_connection_panes", []):
+            if pane.keybar is not None:
+                pane.keybar.setVisible(on)
 
     def _send_key(self, data: bytes) -> None:
         if self.term.locked or self.term.pasting:
@@ -2713,12 +3144,21 @@ class MainWindow(DisguiseMixin, DraftsMixin, SettingsMixin, UpdateMixin, SitesMi
             e.ignore()
             return
         self._cancel_background_tasks()
-        self.term.cancel_paste()
-        if self.typer.running:
-            self.typer.cancel()
+        panes = getattr(self, "_connection_panes", [])
+        for pane in panes:
+            pane.term.cancel_paste()
+            if pane.typer.running:
+                pane.typer.cancel()
+        if not panes:
+            self.term.cancel_paste()
+            if self.typer.running:
+                self.typer.cancel()
         self._save_geometry()
         if self._tray is not None:
             self._tray.hide()
-        self.session.disconnect_()
+        for pane in panes:
+            pane.session.disconnect_()
+        if not panes:
+            self.session.disconnect_()
         self.db.close()
         super().closeEvent(e)

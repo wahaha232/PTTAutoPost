@@ -1,6 +1,6 @@
 """Single source of truth for the application version (bump it on every delivered change)."""
-__version__ = "0.8.42"
-BUILD_DATE = "2026/12/11"
+__version__ = "0.8.43"
+BUILD_DATE = "2026/12/18"
 APP_NAME = "PTT AutoPost"
 
 # Sponsorship: leave SPONSOR_URL empty to hide the whole block. Must be an http/https URL.
@@ -15,6 +15,18 @@ SPONSOR_MESSAGE = (
 # newest first; tests/test_version.py enforces: CHANGELOG[0] == (__version__, BUILD_DATE)
 # Only recent versions are kept here; older history: git log / GitHub Releases.
 CHANGELOG = [
+    ("0.8.43", "2026/12/18", [
+        "Terminal images: PTT screen image previews are now drawn inline directly under each image link "
+        "instead of in a strip at the bottom; wrapped URLs attach under their last row, the terminal grid "
+        "makes room for each preview, and clicking a preview opens the in-app viewer. The bottom toolbar "
+        "keeps select-all and ZIP download controls.",
+        "Terminal tabs: new tabbed terminal connections (＋ 新增分頁 button, View > 新增終端機分頁 / Ctrl+T) "
+        "so several BBS sessions can stay logged in at once, including PTT, PTT2 and other WSS/Telnet/SSH "
+        "sites. Each tab has its own endpoint, account/password, connection/login state, terminal and image "
+        "bar; the tab title shows the station and connection state, closing a tab disconnects it while busy "
+        "or last tabs are protected, and site bookmark '連線此站台' opens a new tab when the active tab is "
+        "already connected.",
+    ]),
     ("0.8.42", "2026/12/11", [
         "UI v2 redesign (MIT open-source stack): collapsible left navigation rail (56px icon rail "
         "↔ 152px expanded, persisted), Windows 10/11 native dark title bar sync via DWM (auto-reverts "

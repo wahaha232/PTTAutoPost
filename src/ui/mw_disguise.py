@@ -96,7 +96,7 @@ class DisguiseMixin:
                 self._tray.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_FileIcon))
                 self._tray.setToolTip(DISGUISE_TITLE)
             else:
-                self._update_tray(self.session.client.state is State.CONNECTED)
+                self._update_tray(self._any_connected())
 
     def _article_disguise_text(self) -> str:
         """The article as a plain text document: title, body, then personal notes."""

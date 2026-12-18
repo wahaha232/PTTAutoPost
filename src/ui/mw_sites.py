@@ -257,12 +257,13 @@ class SitesMixin:
                 self.lbl_site_test.setText("已取消：Telnet 為明文傳輸。")
                 return
         url = sites.site_address(site)
-        self.url_box.setEditText(url)
-        if self.session.client.state is not State.DISCONNECTED:
-            self._pending_site_url = url
-            self.session.disconnect_()
-        else:
+        if self.session.client.state is State.DISCONNECTED:
+            self.url_box.setEditText(url)
             self._connect_bbs(url)
+        else:
+            pane = self.add_connection_tab(url=url)
+            if pane is not None:
+                self._connect_pane(pane)
         self.tabs.setCurrentIndex(0)
         if site["protocol"] == "telnet":
             self._notice(f"正在以 Telnet（明文）連線 {site['name']}：{url}；請勿在公用網路輸入重要密碼。")

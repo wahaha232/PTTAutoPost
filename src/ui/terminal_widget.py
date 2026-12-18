@@ -25,6 +25,7 @@ from ..net.session import PttSession
 from ..terminal import selection as termsel
 from ..terminal.screen import BOLD, REVERSE, UNDERLINE, WIDE2
 from .theme import terminal_palette
+from .image_viewer import InlineTerminalImages
 _K = Qt.Key
 _SPECIAL = {
     _K.Key_Return: b"\r", _K.Key_Enter: b"\r", _K.Key_Backspace: b"\x08", _K.Key_Tab: b"\t", _K.Key_Escape: b"\x1b",
@@ -137,18 +138,24 @@ class TerminalWidget(QWidget):
         self._edge_hover = False                        # pointer on the left edge while reading: show "←"
         self._row_hover = False                         # pointer over a clickable article / board list row
         self._edge_notice_at = 0.0
-        self._sel_selecting = False
         self.stretch = False                            # True: distort glyphs so the grid fills the area completely
         self._adv: dict[str, float] = {}
         self._links: list[Link] = []
         self._hover_link: Link | None = None
         self._press_link: Link | None = None
+        self.inline_images = InlineTerminalImages(self)
+        self.inline_images.changed.connect(self._inline_images_changed)
+        self._inline_cache_key = None
+        self._inline_cache_value: tuple = ({}, [])
+        self._press_image: str | None = None
+        self._hover_image: str | None = None
         self._press_pos = QPointF()
         self._press_dragged = False
         self._press_multi = False
         self._sel_anchor: tuple[int, int] | None = None
         self._sel_cursor: tuple[int, int] | None = None
         self._sel_rect = False
+        self._sel_selecting = False
         self._click_count = 0
         self._last_click_time = 0.0
         self._last_click_pos = QPointF()
@@ -228,6 +235,7 @@ class TerminalWidget(QWidget):
 
     # ----------------------------------------------------------------- links / mouse
     linkActivated = Signal(str)
+    inlineImageActivated = Signal(str)
     linksChanged = Signal(object)
     linkHovered = Signal(str)                 # URL under the pointer, "" when none
 
@@ -256,24 +264,172 @@ class TerminalWidget(QWidget):
     def link_at(self, pos) -> Link | None:
         if not self.links_enabled:
             return None
-        x = (pos.x() - self.ox) / self.cw if self.cw else -1
-        y = (pos.y() - self.oy) / self.ch if self.ch else -1
-        if x < 0 or y < 0:
+        rc = self._row_col(pos)
+        if rc is None:
             return None
-        col, row = int(x), int(y)
-        if row >= self.s.screen.rows or col >= self.s.screen.cols:
-            return None
+        row, col = rc
         return next((link for link in self._links if link.contains(row, col)), None)
+
+    def _row_col(self, pos) -> tuple[int, int] | None:
+        if self.cw <= 0 or self.ch <= 0:
+            return None
+        x = (pos.x() - self.ox) / self.cw
+        y = pos.y() - self.oy
+        if x < 0 or y < 0 or x >= self.s.screen.cols:
+            return None
+        col = int(x)
+        bands, _placements = self._inline_info(self.cw)
+        for row in range(self.s.screen.rows):
+            if y < self.ch:
+                return row, col
+            y -= self.ch
+            band = bands.get(row, 0.0)
+            if band:
+                if y < band:
+                    return None
+                y -= band
+        return None
 
     def _cell_at(self, pos, clamp_to_grid: bool = False) -> tuple[int, int] | None:
         if self.cw <= 0 or self.ch <= 0:
             return None
-        x = (pos.x() - self.ox) / self.cw
-        y = (pos.y() - self.oy) / self.ch
         rows, cols = self.s.screen.rows, self.s.screen.cols
-        if not clamp_to_grid and (x < 0 or y < 0 or x >= cols or y >= rows):
+        if not self.inline_images.images:
+            x = (pos.x() - self.ox) / self.cw
+            y = (pos.y() - self.oy) / self.ch
+            if not clamp_to_grid and (x < 0 or y < 0 or x >= cols or y >= rows):
+                return None
+            return termsel.clamp((int(y), int(x)), cols, rows)
+        if not clamp_to_grid:
+            rc = self._row_col(pos)
+            return termsel.clamp(rc, cols, rows) if rc is not None else None
+        x = int((pos.x() - self.ox) / self.cw)
+        y = pos.y() - self.oy
+        if y < 0:
+            return termsel.clamp((0, x), cols, rows)
+        bands, _placements = self._inline_info(self.cw)
+        for row in range(rows):
+            if y < self.ch:
+                return termsel.clamp((row, x), cols, rows)
+            y -= self.ch
+            band = bands.get(row, 0.0)
+            if band:
+                if y < band:
+                    return termsel.clamp((row, cols - 1), cols, rows)
+                y -= band
+        return termsel.clamp((rows - 1, x), cols, rows)
+
+    def inline_image_at(self, pos) -> str | None:
+        """URL of the inline image thumbnail under pos, or None."""
+        if not self.inline_images.images:
             return None
-        return termsel.clamp((int(y), int(x)), cols, rows)
+        for url, rect in self._inline_image_rects():
+            if rect.contains(pos):
+                return url
+        return None
+
+    def _inline_entry_rows(self) -> list[tuple[str, int, int, int]]:
+        rows = self.s.screen.rows
+        return [(url, row, start, end) for url, row, start, end in self.inline_images.images
+                if 0 <= row < rows]
+
+    def _inline_info(self, cw: float):
+        """Return ({row: band_height}, [(url, row, x, local_y)]) for the current thumbnails."""
+        entries = tuple(self._inline_entry_rows())
+        size = self.inline_images.thumb_size
+        tw, th = max(1.0, float(size.width())), max(1.0, float(size.height()))
+        key = (round(cw, 3), tw, th, self.s.screen.cols, entries)
+        if key == self._inline_cache_key:
+            return self._inline_cache_value
+        if not entries:
+            value = ({}, [])
+            self._inline_cache_key, self._inline_cache_value = key, value
+            return value
+        gap, pad_top, pad_bottom = 6.0, 4.0, 6.0
+        content_right = max(tw, self.s.screen.cols * cw)
+        max_x = max(0.0, content_right - tw)
+        by_row: dict[int, list[tuple[str, int, int]]] = {}
+        for url, row, start, end in entries:
+            by_row.setdefault(row, []).append((url, start, end))
+        bands: dict[int, float] = {}
+        placements: list[tuple[str, int, float, float]] = []
+        for row, row_entries in sorted(by_row.items()):
+            row_entries.sort(key=lambda item: item[1])
+            lines: list[list[float]] = []
+            placed: list[tuple[str, float, int]] = []
+            for url, start, _end in row_entries:
+                pref = min(max(0.0, start * cw), max_x)
+                if not lines:
+                    lines.append([pref, pref + tw])
+                    x, line = pref, 0
+                else:
+                    last = lines[-1]
+                    if pref >= last[1] + gap and pref + tw <= content_right + 0.01:
+                        x = pref
+                        last[1] = x + tw
+                    elif last[1] + gap + tw <= content_right + 0.01:
+                        x = last[1] + gap
+                        last[1] = x + tw
+                    else:
+                        x = pref
+                        lines.append([pref, pref + tw])
+                    line = len(lines) - 1
+                placed.append((url, x, line))
+            n_lines = len(lines)
+            bands[row] = pad_top + n_lines * th + max(0, n_lines - 1) * gap + pad_bottom
+            for url, x, line in placed:
+                placements.append((url, row, x, pad_top + line * (th + gap)))
+        value = (bands, placements)
+        self._inline_cache_key, self._inline_cache_value = key, value
+        return value
+
+    def _inline_bands(self, cw: float) -> dict[int, float]:
+        return self._inline_info(cw)[0]
+
+    def _row_layout(self, cw: float, ch: float):
+        bands, placements = self._inline_info(cw)
+        tops: list[float] = []
+        y = 0.0
+        for row in range(self.s.screen.rows):
+            tops.append(y)
+            y += ch + bands.get(row, 0.0)
+        return tops, y, bands, placements
+
+    def _row_top(self, row: int) -> float:
+        if not self.inline_images.images:
+            return row * self.ch
+        tops, _total, _bands, _placements = self._row_layout(self.cw, self.ch)
+        if 0 <= row < len(tops):
+            return tops[row]
+        return row * self.ch
+
+    def _inline_image_rects(self):
+        if not self.inline_images.images:
+            return []
+        cw, ch = self.cw, self.ch
+        tops, _total, _bands, placements = self._row_layout(cw, ch)
+        size = self.inline_images.thumb_size
+        tw, th = float(size.width()), float(size.height())
+        return [(url, QRectF(self.ox + x, self.oy + tops[row] + ch + local_y, tw, th))
+                for url, row, x, local_y in placements]
+
+    def _inline_images_changed(self) -> None:
+        self.update()
+
+    def set_inline_images(self, images: list[tuple[str, int, int, int]], thumb_size: QSize) -> None:
+        """Paint thumbnails for these image links directly under their terminal row."""
+        self._inline_cache_key = None
+        self.inline_images.set_images(images, thumb_size)
+        self._relayout()
+        self.update()
+
+    def clear_inline_images(self) -> None:
+        if not self.inline_images.images:
+            return
+        self._inline_cache_key = None
+        self.inline_images.clear()
+        self._relayout()
+        self.update()
 
     def _next_click_count(self, pos) -> int:
         now = time.monotonic()
@@ -467,15 +623,17 @@ class TerminalWidget(QWidget):
             self._edge_hover = edge
             self.update()
         link = self.link_at(e.position())
-        row_hover = link is None and not (e.buttons() & Qt.MouseButton.LeftButton) \
+        image = self.inline_image_at(e.position())
+        row_hover = link is None and image is None and not (e.buttons() & Qt.MouseButton.LeftButton) \
             and self._list_keys_at(e.position()) is not None
-        if link != self._hover_link or row_hover != self._row_hover:
+        if link != self._hover_link or row_hover != self._row_hover or image != self._hover_image:
             if link != self._hover_link:
                 self._hover_link = link
                 self.linkHovered.emit(link.url if link else "")
                 self.update()
             self._row_hover = row_hover
-            if link is None and not row_hover:
+            self._hover_image = image
+            if link is None and image is None and not row_hover:
                 self.unsetCursor()
             else:
                 self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -525,6 +683,13 @@ class TerminalWidget(QWidget):
             return
         if e.button() == Qt.MouseButton.LeftButton:
             pos = e.position()
+            self._press_image = self.inline_image_at(pos)
+            if self._press_image is not None:
+                self._press_pos = pos
+                self._press_dragged = False
+                self._press_multi = False
+                e.accept()
+                return
             self._press_link = self.link_at(pos)
             self._press_pos = pos
             self._press_dragged = False
@@ -565,7 +730,14 @@ class TerminalWidget(QWidget):
         if e.button() == Qt.MouseButton.LeftButton:
             pos = e.position()
             link, dragged, multi = self._press_link, self._press_dragged, self._press_multi
+            image = self._press_image
             self._press_link, self._press_dragged, self._press_multi = None, False, False
+            self._press_image = None
+            if image is not None:
+                if not dragged and self.inline_image_at(pos) == image:
+                    self.inlineImageActivated.emit(image)
+                e.accept()
+                return
             if multi:
                 self._sel_selecting = False
                 e.accept()
@@ -613,6 +785,9 @@ class TerminalWidget(QWidget):
             self.unsetCursor()
             self.linkHovered.emit("")
             self.update()
+        if self._hover_image is not None:
+            self._hover_image = None
+            self.unsetCursor()
         super().leaveEvent(e)
 
     def _relayout(self) -> None:
@@ -635,30 +810,48 @@ class TerminalWidget(QWidget):
     def _fit(self, w: int, h: int) -> None:
         """Largest font whose cell fits W/cols x H/rows. The glyph aspect is kept (stretched at most MAX_STRETCH wide,
         and cells at most 1.25x taller than the font); any remaining space becomes an even black margin, so characters
-        never end up spread far apart on wide windows."""
+        never end up spread far apart on wide windows. Inline image bands reserve their own height inside H."""
         cols, rows = self.s.screen.cols, self.s.screen.rows
-        tw, th = w / cols, h / rows
-        best = 6
-        lo, hi = 6, 96                                   # metrics grow with px: binary search, not 91 font builds
-        while lo <= hi:
-            px = (lo + hi) // 2
-            cw, ch = cell_metrics(self._make_font(self.font_.family(), px))
-            if cw <= tw and ch <= th:
-                best = px
-                lo = px + 1
+        tw = w / cols
+        total = sum(self._inline_bands(self.cw).values()) if self.inline_images.images else 0.0
+
+        def solve(grid_h: float):
+            th = max(1.0, grid_h) / rows
+            best = 6
+            lo, hi = 6, 96                               # metrics grow with px: binary search, not 91 font builds
+            while lo <= hi:
+                px = (lo + hi) // 2
+                cw, ch = cell_metrics(self._make_font(self.font_.family(), px))
+                if cw <= tw and ch <= th:
+                    best = px
+                    lo = px + 1
+                else:
+                    hi = px - 1
+            return self._make_font(self.font_.family(), best)
+
+        sx, sy, cw, ch = self.sx, self.sy, self.cw, self.ch
+        for _ in range(3):
+            grid_h = max(float(rows), h - total)
+            self.draw_font = solve(grid_h)
+            cwf, chf = cell_metrics(self.draw_font)
+            th = grid_h / rows
+            if self.stretch:                               # fill every pixel: distort the glyphs to the cell
+                sx, sy = tw / cwf, th / chf
+                cw, ch = tw, th
             else:
-                hi = px - 1
-        self.draw_font = self._make_font(self.font_.family(), best)
-        cwf, chf = cell_metrics(self.draw_font)
-        if self.stretch:                                   # fill every pixel: distort the glyphs to the cell
-            self.sx, self.sy = tw / cwf, th / chf
-            self.cw, self.ch = tw, th
-        else:
-            self.sx, self.sy = max(1.0, min(tw / cwf, self.MAX_STRETCH)), 1.0
-            self.cw = cwf * self.sx
-            self.ch = min(th, chf * 1.25)
-        self.ox = max(0.0, (w - self.cw * cols) / 2)
-        self.oy = max(0.0, (h - self.ch * rows) / 2)
+                sx, sy = max(1.0, min(tw / cwf, self.MAX_STRETCH)), 1.0
+                cw = cwf * sx
+                ch = min(th, chf * 1.25)
+            new_total = sum(self._inline_bands(cw).values()) if self.inline_images.images else 0.0
+            if abs(new_total - total) < 0.5:
+                total = new_total
+                break
+            total = new_total
+        self.sx, self.sy = sx, sy
+        self.cw, self.ch = cw, ch
+        content_h = ch * rows + total
+        self.ox = max(0.0, (w - cw * cols) / 2)
+        self.oy = max(0.0, (h - content_h) / 2)
         self._adv.clear()
 
     def resizeEvent(self, e):
@@ -668,7 +861,9 @@ class TerminalWidget(QWidget):
 
     def base_size(self) -> QSize:
         cw, ch = cell_metrics(self.font_)
-        return QSize(math.ceil(cw * self.s.screen.cols), math.ceil(ch * self.s.screen.rows))
+        bands = self._inline_bands(cw)
+        return QSize(math.ceil(cw * self.s.screen.cols),
+                     math.ceil(ch * self.s.screen.rows + sum(bands.values())))
 
     def sizeHint(self) -> QSize:
         return self.base_size()
@@ -786,7 +981,7 @@ class TerminalWidget(QWidget):
     def inputMethodQuery(self, q):
         if q == Qt.InputMethodQuery.ImCursorRectangle:
             c = self.s.screen.cur
-            return QRectF(self.ox + c.x * self.cw, self.oy + c.y * self.ch, self.cw, self.ch).toRect()
+            return QRectF(self.ox + c.x * self.cw, self.oy + self._row_top(c.y), self.cw, self.ch).toRect()
         return super().inputMethodQuery(q)
 
     # ----------------------------------------------------------------- paint
@@ -795,6 +990,34 @@ class TerminalWidget(QWidget):
         if a is None:
             a = self._adv[c] = fm.horizontalAdvance(c)
         return a
+
+    def _paint_inline_images(self, p: QPainter, ch: float, tops, placements, center) -> None:
+        size = self.inline_images.thumb_size
+        tw, th = float(size.width()), float(size.height())
+        notepad = self.notepad
+        fill = QColor(247, 247, 247) if notepad else QColor(28, 30, 34)
+        border = QColor(180, 180, 180) if notepad else QColor(*self.colors.normal[7])
+        border.setAlpha(150)
+        text_color = QColor(80, 80, 80) if notepad else QColor(*self.colors.normal[7])
+        for url, row, x, local_y in placements:
+            if row >= len(tops):
+                continue
+            top = tops[row] + ch + local_y
+            box = QRectF(x, top, tw, th)
+            p.setPen(QPen(border, 1))
+            p.setBrush(fill)
+            p.drawRoundedRect(box.adjusted(0.5, 0.5, -0.5, -0.5), 5, 5)
+            pix = self.inline_images.pixmap(url)
+            if pix is not None and not pix.isNull():
+                px = int(x + (tw - pix.width()) / 2.0)
+                py = int(top + (th - pix.height()) / 2.0)
+                p.drawPixmap(px, py, pix)
+            else:
+                p.setPen(text_color)
+                p.setFont(self.draw_font)
+                msg = "無法載入" if self.inline_images.failed(url) else "載入中…"
+                p.drawText(box, center, msg)
+        p.setBrush(Qt.BrushStyle.NoBrush)
 
     def paintEvent(self, _e):
         p = QPainter(self)
@@ -811,8 +1034,9 @@ class TerminalWidget(QWidget):
         center = int(Qt.AlignmentFlag.AlignCenter)
         selection = self._selection_spans()
         merged = merged_push_rows(scr) if self.push_merge and not notepad else {}
+        tops, _content_h, _bands, placements = self._row_layout(cw, ch)
         for y, row in enumerate(scr.grid):
-            top = y * ch
+            top = tops[y] if y < len(tops) else y * ch
             spans = selection.get(y)
             picked = None
             if spans:
@@ -856,7 +1080,7 @@ class TerminalWidget(QWidget):
             dim = QColor(*self.colors.normal[7])
             dim.setAlpha(110)
             for y, cells in merged.items():               # same id as the row above: hide the repeated "推 id:"
-                top = y * ch
+                top = tops[y] if y < len(tops) else y * ch
                 p.fillRect(QRectF(0, top, cells * cw + 0.6, ch + 0.6), QColor(*base_bg))
                 p.setPen(dim)
                 p.drawText(QRectF(cw * 2, top, cw * 2, ch), center, "\u2514")   # └ continuation mark
@@ -864,18 +1088,22 @@ class TerminalWidget(QWidget):
         if self._links and self.links_enabled:
             p.setPen(QPen(QColor(*link_color), max(1.0, ch / 18)))
             for link in self._links:
-                p.drawLine(int(link.start_col * cw), int(link.row * ch + ch - 2),
-                           int(link.end_col * cw), int(link.row * ch + ch - 2))
+                top = tops[link.row] if link.row < len(tops) else link.row * ch
+                p.drawLine(int(link.start_col * cw), int(top + ch - 2),
+                           int(link.end_col * cw), int(top + ch - 2))
         if self._hover_link is not None and self.links_enabled:
             link = self._hover_link
             p.setPen(QPen(QColor(*link_color), max(1.0, ch / 14)))
-            p.drawLine(int(link.start_col * cw), int(link.row * ch + ch - 2),
-                       int(link.end_col * cw), int(link.row * ch + ch - 2))
+            top = tops[link.row] if link.row < len(tops) else link.row * ch
+            p.drawLine(int(link.start_col * cw), int(top + ch - 2),
+                       int(link.end_col * cw), int(top + ch - 2))
+        if placements:
+            self._paint_inline_images(p, ch, tops, placements, center)
         cur = scr.cur
         cursor = QColor(*link_color)
         if not self.hasFocus():
             cursor.setAlpha(140)
-        rect = QRectF(cur.x * cw, cur.y * ch, cw - 1, ch - 1)
+        rect = QRectF(cur.x * cw, tops[cur.y] if cur.y < len(tops) else cur.y * ch, cw - 1, ch - 1)
         style = getattr(self, "cursor_style", "outline")
         if style == "block":
             fill = QColor(cursor)

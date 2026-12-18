@@ -213,41 +213,49 @@ def find_links(screen) -> list[Link]:
 _URL_RUN = re.compile(r"(?i)[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+")
 
 
-def find_image_urls(screen, limit: int = 16) -> list[str]:
-    """Image URLs visible on a PTT screen, joining a URL that terminal wrapping split across rows.
+def find_image_links(screen, limit: int = 16) -> list[Link]:
+    """Image URLs visible on a PTT screen with the terminal position of their last segment.
 
-    Only https image links (known image hosts or an image suffix) are returned; this is display-only,
-    so the result has no row/column spans.
+    Only https image links (known image hosts or an image suffix) are returned. A URL
+    wrapped by the terminal is joined; the returned Link points at the last row segment
+    so the UI can draw the preview directly under that link.
     """
-    rows = [_row_cells(screen, y)[0].rstrip() for y in range(screen.rows)]
-    found: list[str] = []
+    rows = [_row_cells(screen, y) for y in range(screen.rows)]
+    texts = [text.rstrip() for text, _spans in rows]
+    found: list[Link] = []
 
     def has_extension(url: str) -> bool:
         return image_suffix(url) in _IMAGE_EXTENSIONS
 
-    def add(url: str) -> None:
+    def add(url: str, row: int, start: int, end: int) -> None:
         url = _trim(url)
-        if url and url not in found and is_auto_open_image_url(url) and len(found) < limit:
-            found.append(url)
+        if (url and len(found) < limit and is_auto_open_image_url(url)
+                and all(link.url != url for link in found)):
+            found.append(Link(url=url, row=row, start_col=start, end_col=end))
 
-    for y, text in enumerate(rows):
+    def span_for(spans: list[tuple[int, int]], start: int, end: int) -> tuple[int, int]:
+        return spans[start][0], spans[end - 1][0] + spans[end - 1][1]
+
+    for y, text in enumerate(texts):
         if not text:
             continue
+        spans = rows[y][1]
         for m in _URL_RE.finditer(text):
             base = _trim(m.group(0))
+            start_col, end_col = span_for(spans, m.start(), m.end())
             # Only a URL that fills the whole 80-column row can have been split by wrapping;
             # a URL ending a shorter line is complete.
             if m.end() != len(text) or len(text) < screen.cols:
-                add(base)
+                add(base, y, start_col, end_col)
                 continue
             if has_extension(base) and is_auto_open_image_url(base):
-                add(base)                         # a complete image URL that happens to end at the edge
+                add(base, y, start_col, end_col)          # a complete image URL that happens to end at the edge
                 continue
             parts = [m.group(0)]
-            best = ""
+            best: tuple[str, int, int, int] | None = None
             continued = False
-            for yy in range(y + 1, min(y + 4, len(rows))):
-                nxt = rows[yy]
+            for yy in range(y + 1, min(y + 4, len(texts))):
+                nxt = texts[yy]
                 run = _URL_RUN.match(nxt) if nxt and not nxt[0].isspace() else None
                 if run is None:
                     break
@@ -255,11 +263,20 @@ def find_image_urls(screen, limit: int = 16) -> list[str]:
                 parts.append(run.group(0))
                 joined = _trim("".join(parts))
                 if has_extension(joined) and is_auto_open_image_url(joined):
-                    best = joined
+                    rstart, rend = span_for(rows[yy][1], run.start(), run.end())
+                    best = (joined, yy, rstart, rend)
                     break
                 # Only keep joining when this row is itself full: a short row means the URL
                 # ended there and the next line is unrelated text.
                 if run.end() < len(nxt) or len(nxt) < screen.cols:
                     break
-            add(best or ("" if continued else base))
+            if best is not None:
+                add(*best)
+            elif not continued:
+                add(base, y, start_col, end_col)
     return found
+
+
+def find_image_urls(screen, limit: int = 16) -> list[str]:
+    """Image URLs visible on a PTT screen, joining a URL that terminal wrapping split across rows."""
+    return [link.url for link in find_image_links(screen, limit)]

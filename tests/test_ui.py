@@ -1918,14 +1918,16 @@ def test_keyboard_returns_to_the_terminal_after_typing_and_signature_choice(win,
 
 def test_ptt_screen_images_show_inline_and_can_be_turned_off(win, monkeypatch):
     shown = []
-    monkeypatch.setattr(win.term_images, "set_images", lambda urls, referer="": shown.append(list(urls)))
+    monkeypatch.setattr(win.term, "set_inline_images", lambda images, size: shown.append(list(images)))
     win._term_image_mode = "compact"
     win.term_image_mode.setCurrentIndex(win.term_image_mode.findData("compact"))
     win.term.s.screen.feed("\r\n".join(["", "https://i.imgur.com/a.jpg"]).encode("cp950"))
     win.term._on_screen_changed()
     pump(450)
-    assert shown and shown[-1] == ["https://i.imgur.com/a.jpg"]
+    url = "https://i.imgur.com/a.jpg"
+    assert shown and shown[-1] == [(url, 1, 0, len(url))]
     assert not win.term_images_box.isHidden()
+    assert win.term_images.urls == [url]             # download toolbar still tracks the screen images
 
     win.term_image_mode.setCurrentIndex(win.term_image_mode.findData("off"))
     assert win.term_images_box.isHidden()
@@ -2138,3 +2140,50 @@ def test_image_viewer_plays_animated_gif_and_keeps_still_images_static(qapp):
     assert viewer.save_button.isEnabled()                  # the GIF is still saved as the original bytes
     viewer.close()
     assert viewer._movie is None
+
+def test_connection_tabs_keep_independent_sessions_and_login_simultaneously(win, bbs_factory):
+    first_session, first_term = win.session, win.term
+    win.account.setText("first-box")
+    pane = win.add_connection_tab("wss://ws.ptt2.cc/bbs")
+    assert pane is not None and win.connection_tabs.count() == 2
+    assert win.session is pane.session and win.session is not first_session
+    assert win.term is pane.term and win.term is not first_term
+    assert win.url_box.currentText() == "wss://ws.ptt2.cc/bbs"
+    assert win.tabs.currentIndex() == 0
+    idx = win.connection_tabs.currentIndex()
+    assert "PTT2" in win.connection_tabs.tabText(idx)
+    assert win.act_new_tab.shortcut().toString() == "Ctrl+T"
+
+    b1, b2 = bbs_factory(), bbs_factory()
+    win.connection_tabs.setCurrentIndex(0)
+    assert win.session is first_session and win.term is first_term
+    assert win.account.text() == "first-box"
+    first_session.connect_to(b1.url)
+    assert wait_until(lambda: first_session.kind is Kind.LOGIN_PROMPT)
+    win.password.setText("pw-first")
+    win._do_login()
+    assert wait_until(lambda: first_session.logged_in)
+
+    win.connection_tabs.setCurrentIndex(1)
+    assert win.session is pane.session and win.term is pane.term
+    pane.session.connect_to(b2.url)
+    assert wait_until(lambda: pane.session.kind is Kind.LOGIN_PROMPT)
+    pane.account.setText("second-box")
+    win.password.setText("pw-second")
+    win._do_login()
+    assert wait_until(lambda: pane.session.logged_in)
+    assert first_session.logged_in and pane.session.logged_in     # both stay logged in at once
+    assert first_session is not pane.session and first_term is not pane.term
+    assert first_session.kind is Kind.MAIN_MENU and pane.session.kind is Kind.MAIN_MENU
+    assert bytes(b1.after_login) == b"" and bytes(b2.after_login) == b""   # separate sessions, separate servers
+
+    win.close_connection_tab(1)
+    pump(50)
+    assert win.connection_tabs.count() == 1
+    assert win.session is first_session and win.term is first_term
+    assert win.session.logged_in
+
+
+def test_last_connection_tab_cannot_be_closed(win):
+    win.close_connection_tab(0)
+    assert win.connection_tabs.count() == 1 and win.session is win._active_pane.session

@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 from pathlib import Path
 
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QPoint, QSize, QStandardPaths, Qt, QThreadPool, Signal
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QObject, QPoint, QSize, QStandardPaths, Qt, QThreadPool, Signal
 from PySide6.QtGui import QGuiApplication, QImage, QImageReader, QMovie, QPixmap
 from PySide6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QHBoxLayout, QLabel, QMenu, QMessageBox, QPushButton,
                                QScrollArea, QVBoxLayout, QWidget)
@@ -256,8 +256,14 @@ class InlineImageStrip(QScrollArea):
         for thumb in self._thumbs:
             thumb.setFixedSize(self._thumb_size)
 
-    def set_images(self, urls: list[str], referer: str = "") -> None:
-        """Replace the strip contents and start loading the thumbnails off the GUI thread."""
+    def set_images(self, urls: list[str], referer: str = "", fetch: bool = True,
+                   show: bool = True) -> None:
+        """Replace the strip contents and start loading the thumbnails off the GUI thread.
+
+        fetch=False keeps only the checkable thumbnail entries (used as the selection model
+        while the thumbnails themselves are painted inline under the terminal links);
+        show=False keeps the widget hidden.
+        """
         self.clear()
         self._urls = [u for u in urls if u]
         self._referer = referer
@@ -272,12 +278,14 @@ class InlineImageStrip(QScrollArea):
                 thumb.check.toggled.connect(lambda _on: self.checkedChanged.emit())
             self._lay.insertWidget(self._lay.count() - 1, thumb)
             self._thumbs.append(thumb)
-            task = ImageFetchTask(url, strict_host=False, referer=referer or None, fit=thumb.size())
-            task.signals.done.connect(lambda loaded, gen=generation, t=thumb: self._show(gen, t, loaded))
-            task.signals.failed.connect(lambda _m, _d, gen=generation, t=thumb: self._fail(gen, t))
-            self._tasks.append(task)
-            self._pool.start(task)
-        self.setVisible(True)
+            if fetch:
+                task = ImageFetchTask(url, strict_host=False, referer=referer or None, fit=thumb.size())
+                task.signals.done.connect(lambda loaded, gen=generation, t=thumb: self._show(gen, t, loaded))
+                task.signals.failed.connect(lambda _m, _d, gen=generation, t=thumb: self._fail(gen, t))
+                self._tasks.append(task)
+                self._pool.start(task)
+        if show:
+            self.setVisible(True)
 
     def clear(self) -> None:
         self._generation += 1
@@ -334,6 +342,81 @@ def animation_format(data: bytes) -> bytes | None:
     if data[:4] == b"RIFF" and data[8:12] == b"WEBP" and b"ANIM" in data[12:64]:
         return b"webp"
     return None
+
+
+class InlineTerminalImages(QObject):
+    """Loads thumbnails for image links painted inline inside the terminal grid."""
+
+    changed = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._images: list[tuple[str, int, int, int]] = []   # (url, row, start_col, end_col)
+        self._pixmaps: dict[str, QPixmap] = {}
+        self._failed: set[str] = set()
+        self._tasks: list[ImageFetchTask] = []
+        self._thumb_size = QSize(160, 120)
+        self._pool = thumbnail_pool()
+        self._generation = 0
+
+    @property
+    def images(self) -> list[tuple[str, int, int, int]]:
+        return list(self._images)
+
+    @property
+    def thumb_size(self) -> QSize:
+        return QSize(self._thumb_size)
+
+    def set_images(self, images: list[tuple[str, int, int, int]], thumb_size: QSize) -> None:
+        """Replace the inline images and start loading their thumbnails off the GUI thread."""
+        self._generation += 1
+        generation = self._generation
+        for task in self._tasks:
+            task.cancel()
+        self._tasks.clear()
+        self._images = [(str(url), int(row), int(start), int(end))
+                        for url, row, start, end in images if url]
+        self._pixmaps.clear()
+        self._failed.clear()
+        self._thumb_size = QSize(thumb_size)
+        for url, _row, _start, _end in self._images:
+            task = ImageFetchTask(url, strict_host=False, referer=None, fit=self._thumb_size)
+            task.signals.done.connect(lambda loaded, gen=generation: self._done(gen, loaded))
+            task.signals.failed.connect(lambda _m, _d, gen=generation, u=url: self._failed_load(gen, u))
+            self._tasks.append(task)
+            self._pool.start(task)
+        self.changed.emit()
+
+    def clear(self) -> None:
+        self._generation += 1
+        for task in self._tasks:
+            task.cancel()
+        self._tasks.clear()
+        self._images.clear()
+        self._pixmaps.clear()
+        self._failed.clear()
+        self.changed.emit()
+
+    def pixmap(self, url: str) -> QPixmap | None:
+        return self._pixmaps.get(url)
+
+    def failed(self, url: str) -> bool:
+        return url in self._failed
+
+    def _done(self, generation: int, loaded: LoadedImage) -> None:
+        if generation != self._generation:
+            return
+        url = loaded.data.url
+        if loaded.image is None:
+            self._failed.add(url)
+        else:
+            self._pixmaps[url] = QPixmap.fromImage(loaded.image)
+        self.changed.emit()
+
+    def _failed_load(self, generation: int, url: str) -> None:
+        if generation == self._generation:
+            self._failed.add(url)
+            self.changed.emit()
 
 
 class ImageViewer(QDialog):
