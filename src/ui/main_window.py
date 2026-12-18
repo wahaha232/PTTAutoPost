@@ -69,6 +69,7 @@ TERMINAL_IMAGE_SIZES = {
     "normal": (QSize(160, 120), 152),
     "full": (QSize(260, 195), 228),
 }
+TERMINAL_IMAGE_RATIOS = {"compact": 0.35, "normal": 0.65, "full": 1.0}
 CURSOR_STYLES = (("outline", "外框方塊（預設）"), ("block", "半透明實心方塊"),
                  ("underline", "底線"), ("bar", "細直線"))
 STATION_NAMES = {
@@ -1374,8 +1375,11 @@ class MainWindow(DisguiseMixin, DraftsMixin, SettingsMixin, UpdateMixin, SitesMi
             self.term_images.clear()
             self.term_images_box.setVisible(False)
             return
-        size, _height = TERMINAL_IMAGE_SIZES.get(self._term_image_mode, TERMINAL_IMAGE_SIZES["normal"])
-        self.term.set_inline_images(links, size)
+        ratio = TERMINAL_IMAGE_RATIOS.get(self._term_image_mode, TERMINAL_IMAGE_RATIOS["normal"])
+        content_px = max(120.0, self.term.cw * self.term.s.screen.cols * ratio)
+        decode_w = int(max(200.0, content_px * 1.25))
+        decode_h = min(2400, max(600, decode_w * 2))
+        self.term.set_inline_images(links, QSize(decode_w, decode_h), width_ratio=ratio)
         self.term_images.set_images(self._term_image_urls, fetch=False, show=False)
         self.term_images_box.setVisible(True)
         self._sync_term_zip_button()
