@@ -37,7 +37,7 @@ log = get_logger("net")
 DEFAULT_URL = "wss://ws.ptt.cc/bbs"
 ORIGIN = "https://term.ptt.cc"
 _PROXY_PREFIX = b"HTTP/1.1 200 OK\r\n\r\n"
-TRUSTED_LOGIN_HOSTS = ("ws.ptt.cc",)          # the assisted login only ever sends credentials to these hosts
+TRUSTED_LOGIN_HOSTS = ("ws.ptt.cc", "ws.ptt2.cc")   # assisted login only sends credentials to these official hosts
 # Telnet sites with no encrypted entrance; the password is plaintext either way (typed by hand or not).
 TRUSTED_TELNET_LOGINS = {("bbs.gamer.com.tw", 23)}
 _LOOPBACK = ("127.0.0.1", "localhost", "::1")
@@ -127,7 +127,7 @@ def origin_for(url: str) -> str:
 
 
 def login_host_trusted(url: str) -> bool:
-    """True only for an exact official endpoint (PTT WSS/SSH, Bahamut Telnet) or a local test endpoint.
+    """True only for an exact official endpoint (PTT/PTT2 WSS/SSH, Bahamut Telnet) or a local test endpoint.
 
     A suffix match is not enough: a crafted host such as ws.ptt.cc.evil.example must
     never receive the user's credentials, and neither should another port or path.
@@ -147,7 +147,7 @@ def login_host_trusted(url: str) -> bool:
         return ((host, port) in TRUSTED_TELNET_LOGINS and not p.username and not p.password
                 and (p.path or "") in ("", "/"))
     if p.scheme == "ssh":
-        return (host == "ptt.cc" and (p.username or DEFAULT_SSH_USER).lower() == "bbs"
+        return (host in ("ptt.cc", "ptt2.cc") and (p.username or DEFAULT_SSH_USER).lower() == "bbs"
                 and p.port in (None, 22) and not p.password and (p.path or "") == "")
     return (p.scheme == "wss" and host in TRUSTED_LOGIN_HOSTS and p.port in (None, 443)
             and (p.path or "/") in ("/", "/bbs") and not p.username and not p.password)

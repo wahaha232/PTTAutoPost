@@ -99,7 +99,7 @@ class PttSession(QObject):
             self.notice.emit("目前畫面不是登入畫面（請輸入代號），已停止；請在終端機中自行操作。")
             return False
         if not login_host_trusted(self.client.url):
-            self.notice.emit("目前連線的不是已知的官方端點（PTT 的 ws.ptt.cc／ssh bbs@ptt.cc、巴哈姆特 bbs.gamer.com.tw:23），輔助登入已停用，"
+            self.notice.emit("目前連線的不是已知的官方端點（PTT／PTT2 的 ws.ptt.cc／ws.ptt2.cc 或 SSH、巴哈姆特 bbs.gamer.com.tw:23），輔助登入已停用，"
                              "帳密不會由程式送出；如需登入請自行在終端機輸入。")
             return False
         if not account or not password:

@@ -177,12 +177,15 @@ def test_endpoint_policy_wss_only_no_userinfo_and_login_only_to_ptt():
                 "wss:///bbs", "ftp://x", "ssh://bbs:pw@ptt.cc:22", "ssh://bad user@ptt.cc:22", "ssh://bbs@ptt.cc:22/path",
                 "wss://user@ws.ptt.cc/bbs"):
         assert endpoint_problem(bad), bad
-    assert login_host_trusted("wss://ws.ptt.cc/bbs") and login_host_trusted("ws://127.0.0.1:1/bbs")
+    assert login_host_trusted("wss://ws.ptt.cc/bbs") and login_host_trusted("wss://ws.ptt2.cc/bbs")
+    assert login_host_trusted("ws://127.0.0.1:1/bbs")
     assert not login_host_trusted("wss://evil.example/bbs") and not login_host_trusted("wss://ws.ptt.cc.evil.example/bbs")
+    assert not login_host_trusted("wss://ws.ptt2.cc.evil.example/bbs")
     assert not login_host_trusted("wss://ws.ptt.cc:8443/bbs")        # other port
     assert not login_host_trusted("wss://ws.ptt.cc/other")           # other path
     assert login_host_trusted("ssh://bbs@ptt.cc:22") and login_host_trusted("ssh://ptt.cc")
-    assert not login_host_trusted("ssh://alice@ptt.cc:22")
+    assert login_host_trusted("ssh://bbs@ptt2.cc:22") and login_host_trusted("ssh://ptt2.cc")
+    assert not login_host_trusted("ssh://alice@ptt.cc:22") and not login_host_trusted("ssh://alice@ptt2.cc:22")
     assert not login_host_trusted("ssh://bbs@ptt.cc:2222")
     assert login_host_trusted("telnet://bbs.gamer.com.tw:23") and login_host_trusted("telnet://bbs.gamer.com.tw")
     for bad in ("telnet://bbs.gamer.com.tw:2323", "telnet://bbs.gamer.com.tw.evil.example:23", "telnet://evil.example:23",

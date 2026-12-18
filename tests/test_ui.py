@@ -2187,3 +2187,42 @@ def test_connection_tabs_keep_independent_sessions_and_login_simultaneously(win,
 def test_last_connection_tab_cannot_be_closed(win):
     win.close_connection_tab(0)
     assert win.connection_tabs.count() == 1 and win.session is win._active_pane.session
+
+def test_connection_tab_title_shows_station_name_and_alt_shortcuts_switch(win):
+    p2 = win.add_connection_tab()
+    p2.url_box.setEditText("wss://ws.ptt2.cc/bbs")
+    idx2 = win.connection_tabs.indexOf(p2.page)
+    assert "PTT2" in win.connection_tabs.tabText(idx2)
+    p3 = win.add_connection_tab(url="wss://ws.ptt2.cc/bbs", name="批踢踢兔")
+    idx3 = win.connection_tabs.indexOf(p3.page)
+    assert "批踢踢兔" in win.connection_tabs.tabText(idx3)
+    assert [a.shortcut().toString() for a in win.act_switch_tabs[:3]] == ["Alt+1", "Alt+2", "Alt+3"]
+    assert win.connection_tabs.currentIndex() == idx3
+    win.act_switch_tabs[0].trigger()
+    assert win.connection_tabs.currentIndex() == 0 and win.session is win._active_pane.session
+    win.act_switch_tabs[1].trigger()
+    assert win.connection_tabs.currentIndex() == idx2 and win.session is p2.session
+    win.act_switch_tabs[2].trigger()
+    assert win.connection_tabs.currentIndex() == idx3 and win.session is p3.session
+
+
+def test_connection_time_label_tracks_the_active_tab(win):
+    import time
+
+    from src.net.client import State
+    assert win.lbl_conn_time.text() == "連線時間：--"
+    win.session.client.state = State.CONNECTED
+    win._on_conn_state(State.CONNECTED)
+    assert win.lbl_conn_time.text().startswith("連線時間：00:00:")
+    win._active_pane.connected_at = time.monotonic() - 3661
+    win._update_conn_time_label()
+    assert win.lbl_conn_time.text() == "連線時間：01:01:01"
+    p2 = win.add_connection_tab()
+    assert win.lbl_conn_time.text() == "連線時間：--"
+    p2.session.client.state = State.CONNECTED
+    win._on_conn_state(State.CONNECTED)
+    p2.connected_at = time.monotonic() - 59
+    win._update_conn_time_label()
+    assert win.lbl_conn_time.text() == "連線時間：00:00:59"
+    win.act_switch_tabs[0].trigger()
+    assert win.lbl_conn_time.text() == "連線時間：01:01:01"

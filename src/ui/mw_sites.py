@@ -6,8 +6,8 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import (QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-                               QListWidgetItem, QMessageBox, QPushButton, QSpinBox, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QComboBox, QFormLayout, QHBoxLayout, QLineEdit, QListWidget,
+                               QListWidgetItem, QMessageBox, QPushButton, QSpinBox, QWidget)
 
 from .. import sites
 from ..net.client import State
@@ -259,9 +259,13 @@ class SitesMixin:
         url = sites.site_address(site)
         if self.session.client.state is State.DISCONNECTED:
             self.url_box.setEditText(url)
+            if getattr(self, "_active_pane", None) is not None:
+                self._active_pane.station_name = site["name"]
+                self._active_pane.station_url = url
+                self._update_tab_title(self._active_pane)
             self._connect_bbs(url)
         else:
-            pane = self.add_connection_tab(url=url)
+            pane = self.add_connection_tab(url=url, name=site["name"])
             if pane is not None:
                 self._connect_pane(pane)
         self.tabs.setCurrentIndex(0)

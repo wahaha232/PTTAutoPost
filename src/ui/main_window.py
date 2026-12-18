@@ -10,21 +10,21 @@ from collections import deque
 from pathlib import Path
 from urllib.parse import urlparse
 
-from PySide6.QtCore import QEvent, QSize, QStandardPaths, Qt, QThreadPool, QTimer, QUrl
-from PySide6.QtGui import QAction, QCursor, QDesktopServices, QFont, QFontDatabase, QGuiApplication, QIcon, QKeySequence, QPixmap
+from PySide6.QtCore import QEvent, QSize, QStandardPaths, Qt, QThreadPool, QTimer
+from PySide6.QtGui import QAction, QCursor, QFont, QFontDatabase, QGuiApplication, QIcon, QKeySequence, QPixmap
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QFontComboBox, QFormLayout, QFrame, QGridLayout, QGroupBox,
-                               QHBoxLayout, QFileDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
-                               QMenu, QPlainTextEdit, QPushButton, QProgressBar, QRadioButton, QScrollArea, QSizePolicy,
+                               QHBoxLayout, QFileDialog, QLabel, QLineEdit, QMainWindow, QMessageBox,
+                               QMenu, QPlainTextEdit, QPushButton, QRadioButton, QScrollArea,
                                QSpinBox, QSplitter, QStackedWidget, QSystemTrayIcon, QTabWidget, QVBoxLayout,
                                QWidget)
 
 from .. import boards, compose, conn_history, pttmoney, update
 from ..errors import ToolError
-from ..links import find_image_links, find_image_urls, is_auto_open_image_url, validate_http_url
+from ..links import find_image_links, is_auto_open_image_url, validate_http_url
 from ..logging_setup import get_logger
 from ..net import hostkeys, shortener
 from ..net.client import DEFAULT_URL, State
-from ..net.proxy import KINDS, ProxyConfig
+from ..net.proxy import ProxyConfig
 from ..terminal.detect import Kind
 from ..net.poster import PostTyper, Target, preflight
 from ..net.session import Login, PttSession
@@ -45,7 +45,7 @@ from .mw_tray import TrayMixin
 from .mw_update import UpdateMixin
 from .tasks import ArticleImagesZipTask, FetchTask, ImageUploadTask, ShortenTask
 from .terminal_widget import TerminalWidget
-from .widgets import NavTabWidget, SectionCard, ToastOverlay, set_combo_data, v_divider
+from .widgets import NavTabWidget, ToastOverlay, set_combo_data, v_divider
 
 log = get_logger("ui")
 STATE_TEXT = {"found": "已取得", "missing": "未取得", "inferred": "推定（請確認）", "edited": "已修改", "manual": "手動輸入"}
@@ -71,6 +71,11 @@ TERMINAL_IMAGE_SIZES = {
 }
 CURSOR_STYLES = (("outline", "外框方塊（預設）"), ("block", "半透明實心方塊"),
                  ("underline", "底線"), ("bar", "細直線"))
+STATION_NAMES = {
+    "ws.ptt.cc": "PTT", "ptt.cc": "PTT",
+    "ws.ptt2.cc": "PTT2", "ptt2.cc": "PTT2",
+    "bbs.gamer.com.tw": "巴哈姆特",
+}
 FIELDS = ("post_title", "title", "site", "author", "published", "url")
 LABELS = {"post_title": "發文標題", "title": "新聞標題", "site": "媒體來源", "author": "記者／作者", "published": "發布時間", "url": "原文網址"}
 
@@ -103,6 +108,9 @@ class ConnectionTab:
         self.auto_opened: set[str] = set()
         self.auto_open_times: deque[float] = deque()
         self.pending_site_url: str | None = None
+        self.connected_at: float | None = None
+        self.station_name = ""
+        self.station_url = ""
         self.closed = False
         for name in self.ATTRS:
             setattr(self, name, None)
@@ -244,6 +252,13 @@ class MainWindow(DisguiseMixin, DraftsMixin, SettingsMixin, UpdateMixin, SitesMi
         except AttributeError:                            # older Qt: no live system-theme signal
             pass
         self._build_tray()
+        self.lbl_conn_time = QLabel("連線時間：--")
+        self.lbl_conn_time.setToolTip("目前分頁的連線經過時間")
+        self.statusBar().addPermanentWidget(self.lbl_conn_time)
+        self._conn_time_timer = QTimer(self)
+        self._conn_time_timer.setInterval(1000)
+        self._conn_time_timer.timeout.connect(self._update_conn_time_label)
+        self._conn_time_timer.start()
         self._refresh_timer = QTimer(self)
         self._refresh_timer.setSingleShot(True)
         self._refresh_timer.setInterval(350)
@@ -290,6 +305,15 @@ class MainWindow(DisguiseMixin, DraftsMixin, SettingsMixin, UpdateMixin, SitesMi
         self.act_new_tab.triggered.connect(lambda: self.add_connection_tab())
         self.addAction(self.act_new_tab)
         view.addAction(self.act_new_tab)
+        self.act_switch_tabs: list[QAction] = []
+        for n in range(1, 10):
+            action = QAction(f"切換至分頁 {n}", self)
+            action.setShortcut(QKeySequence(f"Alt+{n}"))
+            action.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
+            action.triggered.connect(lambda _checked=False, idx=n - 1: self.select_connection_tab(idx))
+            self.addAction(action)
+            view.addAction(action)
+            self.act_switch_tabs.append(action)
         self.act_disguise = QAction("偽裝模式（記事本外觀）", self)
         self.act_disguise.setCheckable(True)
         self.act_disguise.setShortcut(QKeySequence("Ctrl+Shift+D"))
@@ -398,16 +422,21 @@ class MainWindow(DisguiseMixin, DraftsMixin, SettingsMixin, UpdateMixin, SitesMi
             return ""
 
     def _pane_title(self, pane: "ConnectionTab") -> str:
-        url = self._pane_url(pane)
-        host = (urlparse(url).hostname or "").lower()
-        if "ptt2" in host:
-            name = "PTT2"
-        elif "ptt" in host:
-            name = "PTT"
-        elif host:
-            name = host
-        else:
-            name = "新分頁"
+        name = (getattr(pane, "station_name", "") or "").strip()
+        station_url = getattr(pane, "station_url", "")
+        if name and station_url and station_url != self._pane_url(pane):
+            name = ""
+        if not name:
+            url = self._pane_url(pane)
+            host = (urlparse(url).hostname or "").lower()
+            name = STATION_NAMES.get(host)
+            if not name:
+                if "ptt2" in host:
+                    name = "PTT2"
+                elif "ptt" in host:
+                    name = "PTT"
+                else:
+                    name = host or "新分頁"
         st = pane.session.client.state
         mark = "●" if st is State.CONNECTED else "◌" if st is State.CONNECTING else "○"
         return f"{mark} {name}"
@@ -473,7 +502,20 @@ class MainWindow(DisguiseMixin, DraftsMixin, SettingsMixin, UpdateMixin, SitesMi
         if pane is not None:
             self._activate_pane(pane)
 
-    def add_connection_tab(self, url: str = "") -> "ConnectionTab | None":
+    def select_connection_tab(self, index: int) -> None:
+        """Switch to a connection tab by Alt+1..Alt+9 shortcut."""
+        tabs = getattr(self, "connection_tabs", None)
+        if tabs is None or not (0 <= index < tabs.count()):
+            return
+        if hasattr(self, "tabs"):
+            self.tabs.setCurrentIndex(0)
+        tabs.setCurrentIndex(index)
+        pane = self._pane_for_page(tabs.widget(index))
+        if pane is not None:
+            self._activate_pane(pane)
+            pane.term.setFocus(Qt.FocusReason.ShortcutFocusReason)
+
+    def add_connection_tab(self, url: str = "", name: str = "") -> "ConnectionTab | None":
         """Add an independent terminal tab so several BBS accounts/stations can stay logged in."""
         if getattr(self, "_disguise", False):
             self._notice("偽裝模式中無法新增分頁。")
@@ -483,6 +525,8 @@ class MainWindow(DisguiseMixin, DraftsMixin, SettingsMixin, UpdateMixin, SitesMi
         session = PttSession(self)
         self._configure_session(session)
         pane = self._build_terminal_tab(session=session)
+        pane.station_name = name
+        pane.station_url = url
         if url:
             pane.url_box.setEditText(url)
         self._connection_panes.append(pane)
@@ -547,6 +591,7 @@ class MainWindow(DisguiseMixin, DraftsMixin, SettingsMixin, UpdateMixin, SitesMi
         pane.url_box.setMinimumWidth(175)
         pane.url_box.setToolTip("下拉可選最近連線過的端點（只記位址，不記帳號密碼）；可在「設定」清除。")
         self._fill_url_box(DEFAULT_URL, pane.url_box)
+        pane.url_box.currentTextChanged.connect(lambda _text, p=pane: self._update_tab_title(p))
         pane.btn_connect = QPushButton("連線")
         pane.btn_connect.setProperty("variant", "primary")
         pane.btn_disconnect = QPushButton("斷線")
@@ -679,20 +724,27 @@ class MainWindow(DisguiseMixin, DraftsMixin, SettingsMixin, UpdateMixin, SitesMi
         pane.lbl_login.setText(f"登入：{pane.session.login_state.value}")
         return pane
 
+    def _pane_event(self, pane: "ConnectionTab", callback, *args) -> bool:
+        if getattr(pane, "closed", False) or pane is not getattr(self, "_active_pane", None):
+            return False
+        callback(*args)
+        return True
+
     def _set_pane_signal_connections(self, pane: "ConnectionTab") -> None:
-        pane.term.linkActivated.connect(lambda url, p=pane: self._pane_link_activated(p, url))
-        pane.term.inlineImageActivated.connect(lambda url, p=pane: self._pane_inline_image_activated(p, url))
-        pane.term.linksChanged.connect(lambda links, p=pane: self._on_pane_links_changed(p, links))
-        pane.term.linkHovered.connect(lambda url, p=pane: self._on_pane_link_hovered(p, url))
+        pane.term.linkActivated.connect(lambda url, p=pane: self._pane_event(p, self._open_link, url))
+        pane.term.inlineImageActivated.connect(
+            lambda url, p=pane: self._pane_event(p, self._open_terminal_image_full, url))
+        pane.term.linksChanged.connect(lambda links, p=pane: self._pane_event(p, self._on_links_changed, links))
+        pane.term.linkHovered.connect(lambda url, p=pane: self._pane_event(p, self._on_link_hovered, url))
         pane.term.pasteStateChanged.connect(lambda on, p=pane: self._on_pane_paste_state(p, on))
         pane.term.notice.connect(lambda msg, p=pane: self._pane_notice(p, msg))
         pane.session.client.stateChanged.connect(lambda st, p=pane: self._on_pane_conn_state(p, st))
         pane.session.loginChanged.connect(lambda st, p=pane: self._on_pane_login_state(p, st))
         pane.session.notice.connect(lambda msg, p=pane: self._pane_notice(p, msg))
-        pane.session.screenChanged.connect(lambda p=pane: self._on_pane_screen_changed(p))
+        pane.session.screenChanged.connect(lambda p=pane: self._pane_event(p, self._refresh_disguise_text))
         pane.typer.started.connect(lambda target, p=pane: self._on_pane_typing_started(p, target))
         pane.typer.finished.connect(lambda ok, msg, p=pane: self._on_pane_typing_finished(p, ok, msg))
-        pane.typer.progress.connect(lambda i, n, p=pane: self._on_pane_typing_progress(p, i, n))
+        pane.typer.progress.connect(lambda i, n, p=pane: self._pane_event(p, self._typing_progress, i, n))
 
     def _connect_pane(self, pane: "ConnectionTab") -> bool:
         if pane is not getattr(self, "_active_pane", None):
@@ -711,9 +763,31 @@ class MainWindow(DisguiseMixin, DraftsMixin, SettingsMixin, UpdateMixin, SitesMi
             "ok" if st is State.CONNECTED else ("warn" if st is State.CONNECTING else "muted"),
         )
         c = st is State.CONNECTED
+        if c:
+            if pane.connected_at is None:
+                pane.connected_at = time.monotonic()
+        else:
+            pane.connected_at = None
         pane.btn_connect.setEnabled(st is State.DISCONNECTED)
         pane.btn_disconnect.setEnabled(st is not State.DISCONNECTED)
         pane.btn_login.setEnabled(c and not getattr(pane.term, "pasting", False))
+        if pane is getattr(self, "_active_pane", None):
+            self._update_conn_time_label()
+
+    def _update_conn_time_label(self) -> None:
+        lbl = getattr(self, "lbl_conn_time", None)
+        if lbl is None:
+            return
+        pane = getattr(self, "_active_pane", None)
+        if pane is None or pane.connected_at is None:
+            text = "連線時間：--"
+        else:
+            total = max(0, int(time.monotonic() - pane.connected_at))
+            hours, rest = divmod(total, 3600)
+            minutes, seconds = divmod(rest, 60)
+            text = f"連線時間：{hours:02d}:{minutes:02d}:{seconds:02d}"
+        if lbl.text() != text:
+            lbl.setText(text)
 
     def _any_connected(self) -> bool:
         panes = getattr(self, "_connection_panes", [])
@@ -738,72 +812,24 @@ class MainWindow(DisguiseMixin, DraftsMixin, SettingsMixin, UpdateMixin, SitesMi
         else:
             self._notice(f"[{self._pane_title(pane)}] {msg}", level)
 
-    def _pane_link_activated(self, pane: "ConnectionTab", url: str) -> None:
-        if getattr(pane, "closed", False):
-            return
-        if pane is getattr(self, "_active_pane", None):
-            self._open_link(url)
-
-    def _pane_inline_image_activated(self, pane: "ConnectionTab", url: str) -> None:
-        if getattr(pane, "closed", False):
-            return
-        if pane is getattr(self, "_active_pane", None):
-            self._open_terminal_image_full(url)
-
-    def _on_pane_links_changed(self, pane: "ConnectionTab", links) -> None:
-        if getattr(pane, "closed", False):
-            return
-        if pane is getattr(self, "_active_pane", None):
-            self._on_links_changed(links)
-
-    def _on_pane_link_hovered(self, pane: "ConnectionTab", url: str) -> None:
-        if getattr(pane, "closed", False):
-            return
-        if pane is getattr(self, "_active_pane", None):
-            self._on_link_hovered(url)
-
     def _on_pane_paste_state(self, pane: "ConnectionTab", on: bool) -> None:
-        if getattr(pane, "closed", False):
+        if self._pane_event(pane, self._on_paste_state, on) or getattr(pane, "closed", False):
             return
-        if pane is getattr(self, "_active_pane", None):
-            self._on_paste_state(on)
-        else:
-            connected = pane.session.client.state is State.CONNECTED
-            pane.btn_login.setEnabled(connected and not on)
-
-    def _on_pane_screen_changed(self, pane: "ConnectionTab") -> None:
-        if getattr(pane, "closed", False):
-            return
-        if pane is getattr(self, "_active_pane", None):
-            self._refresh_disguise_text()
+        connected = pane.session.client.state is State.CONNECTED
+        pane.btn_login.setEnabled(connected and not on)
 
     def _on_pane_typing_started(self, pane: "ConnectionTab", target: Target) -> None:
-        if getattr(pane, "closed", False):
+        if self._pane_event(pane, self._typing_started, target) or getattr(pane, "closed", False):
             return
-        if pane is getattr(self, "_active_pane", None):
-            self._typing_started(target)
-        else:
-            pane.term.locked = True
-
-    def _on_pane_typing_progress(self, pane: "ConnectionTab", i: int, n: int) -> None:
-        if getattr(pane, "closed", False):
-            return
-        if pane is getattr(self, "_active_pane", None):
-            self._typing_progress(i, n)
+        pane.term.locked = True
 
     def _on_pane_typing_finished(self, pane: "ConnectionTab", ok: bool, msg: str) -> None:
-        if getattr(pane, "closed", False):
+        if self._pane_event(pane, self._typing_finished, ok, msg) or getattr(pane, "closed", False):
             return
-        if pane is getattr(self, "_active_pane", None):
-            self._typing_finished(ok, msg)
-        else:
-            pane.term.locked = bool(pane.session.login_state is Login.LOGGING_IN)
+        pane.term.locked = bool(pane.session.login_state is Login.LOGGING_IN)
 
     def _on_pane_conn_state(self, pane: "ConnectionTab", st: State) -> None:
-        if getattr(pane, "closed", False):
-            return
-        if pane is getattr(self, "_active_pane", None):
-            self._on_conn_state(st)
+        if self._pane_event(pane, self._on_conn_state, st) or getattr(pane, "closed", False):
             return
         self._update_conn_widgets(pane, st)
         if st is State.CONNECTED:
@@ -816,10 +842,7 @@ class MainWindow(DisguiseMixin, DraftsMixin, SettingsMixin, UpdateMixin, SitesMi
         self._update_tray(self._any_connected())
 
     def _on_pane_login_state(self, pane: "ConnectionTab", st: Login) -> None:
-        if getattr(pane, "closed", False):
-            return
-        if pane is getattr(self, "_active_pane", None):
-            self._on_login_state(st)
+        if self._pane_event(pane, self._on_login_state, st) or getattr(pane, "closed", False):
             return
         pane.lbl_login.setText(f"登入：{st.value}")
         self._set_badge(

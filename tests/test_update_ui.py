@@ -86,7 +86,7 @@ def test_update_progress_bar_tracks_download(win):
 
 def test_manual_download_opens_github_releases(win, monkeypatch):
     opened = []
-    monkeypatch.setattr("src.ui.main_window.QDesktopServices.openUrl", lambda url: opened.append(url.toString()) or True)
+    monkeypatch.setattr("src.ui.mw_update.QDesktopServices.openUrl", lambda url: opened.append(url.toString()) or True)
     win.open_manual_download()
     assert opened == [update.RELEASES_PAGE]
 
@@ -174,7 +174,7 @@ def test_update_error_shows_warning(win, monkeypatch):
 def test_open_update_folder_uses_the_updates_directory(win, monkeypatch, tmp_path):
     opened, notices = [], []
     monkeypatch.setattr(update, "updates_dir", lambda: tmp_path)
-    monkeypatch.setattr("src.ui.main_window.QDesktopServices.openUrl", lambda url: opened.append(url.toString()) or True)
+    monkeypatch.setattr("src.ui.mw_update.QDesktopServices.openUrl", lambda url: opened.append(url.toString()) or True)
     monkeypatch.setattr(win, "_notice", lambda msg: notices.append(msg))
     win.open_update_folder()
     assert opened and opened[0].startswith("file:")

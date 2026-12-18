@@ -1,5 +1,5 @@
 """Single source of truth for the application version (bump it on every delivered change)."""
-__version__ = "0.8.43"
+__version__ = "0.8.44"
 BUILD_DATE = "2026/12/18"
 APP_NAME = "PTT AutoPost"
 
@@ -15,6 +15,18 @@ SPONSOR_MESSAGE = (
 # newest first; tests/test_version.py enforces: CHANGELOG[0] == (__version__, BUILD_DATE)
 # Only recent versions are kept here; older history: git log / GitHub Releases.
 CHANGELOG = [
+    ("0.8.44", "2026/12/18", [
+        "Fixed assisted login on PTT2 in new terminal tabs: the official ws.ptt2.cc WebSocket and "
+        "ssh bbs@ptt2.cc endpoints are now trusted alongside PTT, while lookalike hosts and other "
+        "ports/paths remain refused. The login notice lists PTT/PTT2 official endpoints.",
+        "Connection tabs now show the station name (PTT, PTT2, Bahamut or a site bookmark name) and "
+        "refresh immediately when the endpoint changes. Added Alt+1..Alt+9 shortcuts (and View menu "
+        "actions) to switch to the corresponding terminal tab and focus its terminal.",
+        "The status bar now shows the active tab's connection time (HH:MM:SS), updated every second "
+        "and reset on disconnect or when switching to a disconnected tab.",
+        "Code cleanup: removed unused imports, consolidated thumbnail fetch/cancel logic into a "
+        "shared helper, and simplified pane signal forwarding with no behavior change.",
+    ]),
     ("0.8.43", "2026/12/18", [
         "Terminal images: PTT screen image previews are now drawn inline directly under each image link "
         "instead of in a strip at the bottom; wrapped URLs attach under their last row, the terminal grid "

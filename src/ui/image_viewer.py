@@ -199,6 +199,29 @@ class _Thumb(QLabel):
         super().mouseReleaseEvent(event)
 
 
+class _ThumbnailJobs:
+    """Shared background thumbnail pool with a generation guard for cancelled downloads."""
+
+    def __init__(self):
+        self.pool = thumbnail_pool()
+        self.tasks: list[ImageFetchTask] = []
+        self.generation = 0
+
+    def cancel(self) -> None:
+        self.generation += 1
+        for task in self.tasks:                   # queued tasks see the flag and return without connecting
+            task.cancel()
+        self.tasks.clear()
+
+    def start(self, url: str, fit: QSize, referer: str | None, done, failed) -> None:
+        generation = self.generation
+        task = ImageFetchTask(url, strict_host=False, referer=referer or None, fit=fit)
+        task.signals.done.connect(lambda loaded, gen=generation, cb=done: cb(gen, loaded))
+        task.signals.failed.connect(lambda _m, _d, gen=generation, cb=failed: cb(gen))
+        self.tasks.append(task)
+        self.pool.start(task)
+
+
 class InlineImageStrip(QScrollArea):
     """Article images shown inside the article tab (thumbnails, not a browser window)."""
 
@@ -222,12 +245,11 @@ class InlineImageStrip(QScrollArea):
         self._lay.setSpacing(8)
         self._lay.addStretch(1)
         self.setWidget(self._host)
-        self._pool = thumbnail_pool()              # small shared pool: thumbnails must not starve article fetches / updates
-        self._tasks: list[ImageFetchTask] = []
+        self._jobs = _ThumbnailJobs()              # small shared pool: thumbnails must not starve article fetches / updates
+        self._pool = self._jobs.pool
         self._thumbs: list[_Thumb] = []
         self._urls: list[str] = []
         self._referer = ""
-        self._generation = 0
         self.setVisible(False)
 
     @property
@@ -269,8 +291,6 @@ class InlineImageStrip(QScrollArea):
         self._referer = referer
         if not self._urls:
             return
-        self._generation += 1
-        generation = self._generation
         for url in self._urls:
             thumb = _Thumb(url, self._thumb_size, self._checkable)
             thumb.clicked.connect(self.clicked.emit)
@@ -279,19 +299,14 @@ class InlineImageStrip(QScrollArea):
             self._lay.insertWidget(self._lay.count() - 1, thumb)
             self._thumbs.append(thumb)
             if fetch:
-                task = ImageFetchTask(url, strict_host=False, referer=referer or None, fit=thumb.size())
-                task.signals.done.connect(lambda loaded, gen=generation, t=thumb: self._show(gen, t, loaded))
-                task.signals.failed.connect(lambda _m, _d, gen=generation, t=thumb: self._fail(gen, t))
-                self._tasks.append(task)
-                self._pool.start(task)
+                self._jobs.start(url, thumb.size(), referer,
+                                 lambda gen, loaded, t=thumb: self._show(gen, t, loaded),
+                                 lambda gen, t=thumb: self._fail(gen, t))
         if show:
             self.setVisible(True)
 
     def clear(self) -> None:
-        self._generation += 1
-        for task in self._tasks:                   # queued tasks see the flag and return without connecting
-            task.cancel()
-        self._tasks.clear()
+        self._jobs.cancel()
         for thumb in self._thumbs:
             self._lay.removeWidget(thumb)
             thumb.deleteLater()
@@ -300,7 +315,7 @@ class InlineImageStrip(QScrollArea):
         self.setVisible(False)
 
     def _show(self, generation: int, thumb: _Thumb, loaded: LoadedImage) -> None:
-        if generation != self._generation or thumb not in self._thumbs:
+        if generation != self._jobs.generation or thumb not in self._thumbs:
             return
         if loaded.image is None:
             thumb.setText(loaded.error or "無法顯示")
@@ -308,7 +323,7 @@ class InlineImageStrip(QScrollArea):
         thumb.setPixmap(QPixmap.fromImage(loaded.image))  # already scaled to the thumbnail box off the GUI thread
 
     def _fail(self, generation: int, thumb: _Thumb) -> None:
-        if generation == self._generation and thumb in self._thumbs:
+        if generation == self._jobs.generation and thumb in self._thumbs:
             thumb.setText("無法載入")
 
 
@@ -354,10 +369,9 @@ class InlineTerminalImages(QObject):
         self._images: list[tuple[str, int, int, int]] = []   # (url, row, start_col, end_col)
         self._pixmaps: dict[str, QPixmap] = {}
         self._failed: set[str] = set()
-        self._tasks: list[ImageFetchTask] = []
         self._thumb_size = QSize(160, 120)
-        self._pool = thumbnail_pool()
-        self._generation = 0
+        self._jobs = _ThumbnailJobs()
+        self._pool = self._jobs.pool
 
     @property
     def images(self) -> list[tuple[str, int, int, int]]:
@@ -369,29 +383,20 @@ class InlineTerminalImages(QObject):
 
     def set_images(self, images: list[tuple[str, int, int, int]], thumb_size: QSize) -> None:
         """Replace the inline images and start loading their thumbnails off the GUI thread."""
-        self._generation += 1
-        generation = self._generation
-        for task in self._tasks:
-            task.cancel()
-        self._tasks.clear()
+        self._jobs.cancel()
         self._images = [(str(url), int(row), int(start), int(end))
                         for url, row, start, end in images if url]
         self._pixmaps.clear()
         self._failed.clear()
         self._thumb_size = QSize(thumb_size)
         for url, _row, _start, _end in self._images:
-            task = ImageFetchTask(url, strict_host=False, referer=None, fit=self._thumb_size)
-            task.signals.done.connect(lambda loaded, gen=generation: self._done(gen, loaded))
-            task.signals.failed.connect(lambda _m, _d, gen=generation, u=url: self._failed_load(gen, u))
-            self._tasks.append(task)
-            self._pool.start(task)
+            self._jobs.start(url, self._thumb_size, None,
+                             lambda gen, loaded: self._done(gen, loaded),
+                             lambda gen, u=url: self._failed_load(gen, u))
         self.changed.emit()
 
     def clear(self) -> None:
-        self._generation += 1
-        for task in self._tasks:
-            task.cancel()
-        self._tasks.clear()
+        self._jobs.cancel()
         self._images.clear()
         self._pixmaps.clear()
         self._failed.clear()
@@ -404,7 +409,7 @@ class InlineTerminalImages(QObject):
         return url in self._failed
 
     def _done(self, generation: int, loaded: LoadedImage) -> None:
-        if generation != self._generation:
+        if generation != self._jobs.generation:
             return
         url = loaded.data.url
         if loaded.image is None:
@@ -414,7 +419,7 @@ class InlineTerminalImages(QObject):
         self.changed.emit()
 
     def _failed_load(self, generation: int, url: str) -> None:
-        if generation == self._generation:
+        if generation == self._jobs.generation:
             self._failed.add(url)
             self.changed.emit()
 
