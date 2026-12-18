@@ -13,7 +13,7 @@ import time
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetricsF, QGuiApplication, QPainter, QPen, QPolygonF
-from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSizePolicy, QWidget
+from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QScrollBar, QSizePolicy, QWidget
 
 from ..terminal.reading import list_click_keys, merged_push_rows, reading_state
 from . import mouse_map
@@ -149,6 +149,14 @@ class TerminalWidget(QWidget):
         self._inline_cache_value: tuple = ({}, [])
         self._press_image: str | None = None
         self._hover_image: str | None = None
+        self.inline_width_ratio = 1.0
+        self.SCROLLBAR_WIDTH = 12
+        self._scroll_y = 0.0
+        self._scroll_wheel = 0.0
+        self._scrollbar = QScrollBar(Qt.Orientation.Vertical, self)
+        self._scrollbar.setFixedWidth(self.SCROLLBAR_WIDTH)
+        self._scrollbar.setVisible(False)
+        self._scrollbar.valueChanged.connect(self._on_scroll_changed)
         self._press_pos = QPointF()
         self._press_dragged = False
         self._press_multi = False
@@ -274,7 +282,7 @@ class TerminalWidget(QWidget):
         if self.cw <= 0 or self.ch <= 0:
             return None
         x = (pos.x() - self.ox) / self.cw
-        y = pos.y() - self.oy
+        y = pos.y() - self.oy + self._scroll_y
         if x < 0 or y < 0 or x >= self.s.screen.cols:
             return None
         col = int(x)
@@ -296,7 +304,7 @@ class TerminalWidget(QWidget):
         rows, cols = self.s.screen.rows, self.s.screen.cols
         if not self.inline_images.images:
             x = (pos.x() - self.ox) / self.cw
-            y = (pos.y() - self.oy) / self.ch
+            y = (pos.y() - self.oy + self._scroll_y) / self.ch
             if not clamp_to_grid and (x < 0 or y < 0 or x >= cols or y >= rows):
                 return None
             return termsel.clamp((int(y), int(x)), cols, rows)
@@ -304,7 +312,7 @@ class TerminalWidget(QWidget):
             rc = self._row_col(pos)
             return termsel.clamp(rc, cols, rows) if rc is not None else None
         x = int((pos.x() - self.ox) / self.cw)
-        y = pos.y() - self.oy
+        y = pos.y() - self.oy + self._scroll_y
         if y < 0:
             return termsel.clamp((0, x), cols, rows)
         bands, _placements = self._inline_info(self.cw)
@@ -334,11 +342,10 @@ class TerminalWidget(QWidget):
                 if 0 <= row < rows]
 
     def _inline_info(self, cw: float):
-        """Return ({row: band_height}, [(url, row, x, local_y)]) for the current thumbnails."""
+        """Return ({row: band_height}, [(url, row, x, local_y, width, height)]) scaled to the grid width."""
         entries = tuple(self._inline_entry_rows())
-        size = self.inline_images.thumb_size
-        tw, th = max(1.0, float(size.width())), max(1.0, float(size.height()))
-        key = (round(cw, 3), tw, th, self.s.screen.cols, entries)
+        ratio = max(0.05, min(1.0, float(self.inline_width_ratio)))
+        key = (round(cw, 3), round(ratio, 3), self.s.screen.cols, entries)
         if key == self._inline_cache_key:
             return self._inline_cache_value
         if not entries:
@@ -346,39 +353,50 @@ class TerminalWidget(QWidget):
             self._inline_cache_key, self._inline_cache_value = key, value
             return value
         gap, pad_top, pad_bottom = 6.0, 4.0, 6.0
-        content_right = max(tw, self.s.screen.cols * cw)
-        max_x = max(0.0, content_right - tw)
+        content_right = max(float(self.s.screen.cols * cw), cw)
+        image_w = max(1.0, min(content_right, content_right * ratio))
+        max_x = max(0.0, content_right - image_w)
         by_row: dict[int, list[tuple[str, int, int]]] = {}
         for url, row, start, end in entries:
             by_row.setdefault(row, []).append((url, start, end))
         bands: dict[int, float] = {}
-        placements: list[tuple[str, int, float, float]] = []
+        placements: list[tuple[str, int, float, float, float, float]] = []
         for row, row_entries in sorted(by_row.items()):
             row_entries.sort(key=lambda item: item[1])
-            lines: list[list[float]] = []
-            placed: list[tuple[str, float, int]] = []
+            lines: list[dict[str, float]] = []
+            placed: list[tuple[str, float, int, float, float]] = []
             for url, start, _end in row_entries:
+                pix = self.inline_images.pixmap(url)
+                aspect = (pix.height() / pix.width()) if pix is not None and not pix.isNull() and pix.width() > 0 else 0.75
+                w, h = image_w, max(1.0, image_w * aspect)
                 pref = min(max(0.0, start * cw), max_x)
                 if not lines:
-                    lines.append([pref, pref + tw])
+                    lines.append({"right": pref + w, "height": h})
                     x, line = pref, 0
                 else:
                     last = lines[-1]
-                    if pref >= last[1] + gap and pref + tw <= content_right + 0.01:
+                    if pref >= last["right"] + gap and pref + w <= content_right + 0.01:
                         x = pref
-                        last[1] = x + tw
-                    elif last[1] + gap + tw <= content_right + 0.01:
-                        x = last[1] + gap
-                        last[1] = x + tw
+                        last["right"] = x + w
+                        last["height"] = max(last["height"], h)
+                    elif last["right"] + gap + w <= content_right + 0.01:
+                        x = last["right"] + gap
+                        last["right"] = x + w
+                        last["height"] = max(last["height"], h)
                     else:
                         x = pref
-                        lines.append([pref, pref + tw])
+                        lines.append({"right": pref + w, "height": h})
                     line = len(lines) - 1
-                placed.append((url, x, line))
-            n_lines = len(lines)
-            bands[row] = pad_top + n_lines * th + max(0, n_lines - 1) * gap + pad_bottom
-            for url, x, line in placed:
-                placements.append((url, row, x, pad_top + line * (th + gap)))
+                placed.append((url, x, line, w, h))
+            bands[row] = pad_top + sum(line["height"] for line in lines) + max(0, len(lines) - 1) * gap + pad_bottom
+            y = pad_top
+            for idx, line in enumerate(lines):
+                if idx:
+                    y += gap
+                for url, x, line_idx, w, h in placed:
+                    if line_idx == idx:
+                        placements.append((url, row, x, y, w, h))
+                y += line["height"]
         value = (bands, placements)
         self._inline_cache_key, self._inline_cache_value = key, value
         return value
@@ -408,17 +426,19 @@ class TerminalWidget(QWidget):
             return []
         cw, ch = self.cw, self.ch
         tops, _total, _bands, placements = self._row_layout(cw, ch)
-        size = self.inline_images.thumb_size
-        tw, th = float(size.width()), float(size.height())
-        return [(url, QRectF(self.ox + x, self.oy + tops[row] + ch + local_y, tw, th))
-                for url, row, x, local_y in placements]
+        return [(url, QRectF(self.ox + x, self.oy - self._scroll_y + tops[row] + ch + local_y, w, h))
+                for url, row, x, local_y, w, h in placements]
 
     def _inline_images_changed(self) -> None:
+        self._inline_cache_key = None
+        self._relayout()
         self.update()
 
-    def set_inline_images(self, images: list[tuple[str, int, int, int]], thumb_size: QSize) -> None:
-        """Paint thumbnails for these image links directly under their terminal row."""
+    def set_inline_images(self, images: list[tuple[str, int, int, int]], thumb_size: QSize,
+                          width_ratio: float = 1.0) -> None:
+        """Paint image previews under their links, scaled to the grid width and scrollable."""
         self._inline_cache_key = None
+        self.inline_width_ratio = max(0.05, min(1.0, float(width_ratio)))
         self.inline_images.set_images(images, thumb_size)
         self._relayout()
         self.update()
@@ -791,72 +811,102 @@ class TerminalWidget(QWidget):
         super().leaveEvent(e)
 
     def _relayout(self) -> None:
-        cols, rows = self.s.screen.cols, self.s.screen.rows
         if self.fill:
-            self._fit(max(1, self.width()), max(1, self.height()))
+            self._fit_fill(max(1, self.width()), max(1, self.height()))
         else:
             self.draw_font = self.font_
             self.cw, self.ch = cell_metrics(self.font_)
             self.sx, self.sy, self.ox, self.oy = 1.0, 1.0, 0.0, 0.0
+            self._scroll_y = 0.0
+            self._scrollbar.hide()
             self._adv.clear()
             self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
             self.setFixedSize(self.base_size())
         self.updateGeometry()
         self.update()
-        _ = cols, rows
 
     MAX_STRETCH = 1.25
+
+    def _inline_total_height(self, cw: float) -> float:
+        return sum(self._inline_bands(cw).values()) if self.inline_images.images else 0.0
+
+    def _on_scroll_changed(self, value: int) -> None:
+        self._scroll_y = float(value)
+        self.update()
+
+    def _update_scrollbar(self, view_h: float) -> None:
+        """Show a vertical scrollbar for inline images instead of shrinking the terminal grid."""
+        if not self.fill:
+            self._scroll_y = 0.0
+            self._scrollbar.hide()
+            return
+        content_h = self.ch * self.s.screen.rows + self._inline_total_height(self.cw)
+        overflow = max(0, int(math.ceil(content_h - view_h)))
+        if overflow <= 0:
+            if self._scrollbar.value() != 0:
+                self._scrollbar.blockSignals(True)
+                self._scrollbar.setValue(0)
+                self._scrollbar.blockSignals(False)
+            self._scroll_y = 0.0
+            self._scrollbar.hide()
+            return
+        self._scrollbar.blockSignals(True)
+        self._scrollbar.setRange(0, overflow)
+        self._scrollbar.setPageStep(max(1, int(view_h)))
+        self._scrollbar.setSingleStep(max(1, int(self.ch)))
+        value = min(self._scrollbar.value(), overflow)
+        self._scrollbar.setValue(value)
+        self._scrollbar.blockSignals(False)
+        self._scroll_y = float(value)
+        self._scrollbar.setGeometry(self.width() - self.SCROLLBAR_WIDTH, 0, self.SCROLLBAR_WIDTH, self.height())
+        self._scrollbar.show()
+        self._scrollbar.raise_()
+
+    def _fit_fill(self, w: int, h: int) -> None:
+        self._fit(w, h)
+        if self.inline_images.images and self._content_height() > h + 0.5:
+            self._fit(max(1, w - self.SCROLLBAR_WIDTH), h)
+        self._update_scrollbar(h)
+
+    def _content_height(self) -> float:
+        return self.ch * self.s.screen.rows + self._inline_total_height(self.cw)
 
     def _fit(self, w: int, h: int) -> None:
         """Largest font whose cell fits W/cols x H/rows. The glyph aspect is kept (stretched at most MAX_STRETCH wide,
         and cells at most 1.25x taller than the font); any remaining space becomes an even black margin, so characters
-        never end up spread far apart on wide windows. Inline image bands reserve their own height inside H."""
+        never end up spread far apart on wide windows. Inline images are inserted below the grid and scrolled, not
+        allowed to shrink the grid."""
         cols, rows = self.s.screen.cols, self.s.screen.rows
-        tw = w / cols
-        total = sum(self._inline_bands(self.cw).values()) if self.inline_images.images else 0.0
-
-        def solve(grid_h: float):
-            th = max(1.0, grid_h) / rows
-            best = 6
-            lo, hi = 6, 96                               # metrics grow with px: binary search, not 91 font builds
-            while lo <= hi:
-                px = (lo + hi) // 2
-                cw, ch = cell_metrics(self._make_font(self.font_.family(), px))
-                if cw <= tw and ch <= th:
-                    best = px
-                    lo = px + 1
-                else:
-                    hi = px - 1
-            return self._make_font(self.font_.family(), best)
-
-        sx, sy, cw, ch = self.sx, self.sy, self.cw, self.ch
-        for _ in range(3):
-            grid_h = max(float(rows), h - total)
-            self.draw_font = solve(grid_h)
-            cwf, chf = cell_metrics(self.draw_font)
-            th = grid_h / rows
-            if self.stretch:                               # fill every pixel: distort the glyphs to the cell
-                sx, sy = tw / cwf, th / chf
-                cw, ch = tw, th
+        tw = max(1.0, w) / cols
+        th = max(1.0, h) / rows
+        best = 6
+        lo, hi = 6, 96                                   # metrics grow with px: binary search, not 91 font builds
+        while lo <= hi:
+            px = (lo + hi) // 2
+            cw, ch = cell_metrics(self._make_font(self.font_.family(), px))
+            if cw <= tw and ch <= th:
+                best = px
+                lo = px + 1
             else:
-                sx, sy = max(1.0, min(tw / cwf, self.MAX_STRETCH)), 1.0
-                cw = cwf * sx
-                ch = min(th, chf * 1.25)
-            new_total = sum(self._inline_bands(cw).values()) if self.inline_images.images else 0.0
-            if abs(new_total - total) < 0.5:
-                total = new_total
-                break
-            total = new_total
-        self.sx, self.sy = sx, sy
-        self.cw, self.ch = cw, ch
-        content_h = ch * rows + total
-        self.ox = max(0.0, (w - cw * cols) / 2)
-        self.oy = max(0.0, (h - content_h) / 2)
+                hi = px - 1
+        self.draw_font = self._make_font(self.font_.family(), best)
+        cwf, chf = cell_metrics(self.draw_font)
+        if self.stretch:                                   # fill every pixel: distort the glyphs to the cell
+            self.sx, self.sy = tw / cwf, th / chf
+            self.cw, self.ch = tw, th
+        else:
+            self.sx = max(1.0, min(tw / cwf, self.MAX_STRETCH))
+            self.sy = 1.0
+            self.cw = cwf * self.sx
+            self.ch = min(th, chf * 1.25)
+        content_h = self.ch * rows + self._inline_total_height(self.cw)
+        self.ox = max(0.0, (w - self.cw * cols) / 2)
+        self.oy = max(0.0, (max(float(h), content_h) - content_h) / 2)
         self._adv.clear()
 
     def resizeEvent(self, e):
         if self.fill:
-            self._fit(max(1, self.width()), max(1, self.height()))
+            self._fit_fill(max(1, self.width()), max(1, self.height()))
         super().resizeEvent(e)
 
     def base_size(self) -> QSize:
@@ -911,6 +961,15 @@ class TerminalWidget(QWidget):
     def wheelEvent(self, e):
         """Touchpad / mouse wheel scrolls like the arrow keys (laptops have no PgUp/PgDn)."""
         if self.locked or self.pasting:
+            e.accept()
+            return
+        if self.fill and self._scrollbar.isVisible():
+            delta = e.angleDelta().y()
+            self._scroll_wheel += delta
+            steps = int(self._scroll_wheel / 60)
+            if steps:
+                self._scroll_wheel -= steps * 60
+                self._scrollbar.setValue(self._scrollbar.value() - steps * max(1, int(self.ch * 3)))
             e.accept()
             return
         mode = self.mouse["mouse.wheel"]
@@ -981,7 +1040,8 @@ class TerminalWidget(QWidget):
     def inputMethodQuery(self, q):
         if q == Qt.InputMethodQuery.ImCursorRectangle:
             c = self.s.screen.cur
-            return QRectF(self.ox + c.x * self.cw, self.oy + self._row_top(c.y), self.cw, self.ch).toRect()
+            return QRectF(self.ox + c.x * self.cw, self.oy - self._scroll_y + self._row_top(c.y),
+                          self.cw, self.ch).toRect()
         return super().inputMethodQuery(q)
 
     # ----------------------------------------------------------------- paint
@@ -992,26 +1052,23 @@ class TerminalWidget(QWidget):
         return a
 
     def _paint_inline_images(self, p: QPainter, ch: float, tops, placements, center) -> None:
-        size = self.inline_images.thumb_size
-        tw, th = float(size.width()), float(size.height())
         notepad = self.notepad
         fill = QColor(247, 247, 247) if notepad else QColor(28, 30, 34)
         border = QColor(180, 180, 180) if notepad else QColor(*self.colors.normal[7])
         border.setAlpha(150)
         text_color = QColor(80, 80, 80) if notepad else QColor(*self.colors.normal[7])
-        for url, row, x, local_y in placements:
+        for url, row, x, local_y, w, h in placements:
             if row >= len(tops):
                 continue
             top = tops[row] + ch + local_y
-            box = QRectF(x, top, tw, th)
+            box = QRectF(x, top, w, h)
             p.setPen(QPen(border, 1))
             p.setBrush(fill)
             p.drawRoundedRect(box.adjusted(0.5, 0.5, -0.5, -0.5), 5, 5)
             pix = self.inline_images.pixmap(url)
             if pix is not None and not pix.isNull():
-                px = int(x + (tw - pix.width()) / 2.0)
-                py = int(top + (th - pix.height()) / 2.0)
-                p.drawPixmap(px, py, pix)
+                p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+                p.drawPixmap(box, pix, QRectF(pix.rect()))
             else:
                 p.setPen(text_color)
                 p.setFont(self.draw_font)
@@ -1029,7 +1086,7 @@ class TerminalWidget(QWidget):
         base_fg = (0, 0, 0)
         highlight = (232, 240, 254)                   # Notepad-like selection / reversed BBS bars
         p.fillRect(self.rect(), QColor(*base_bg))
-        p.translate(self.ox, self.oy)
+        p.translate(self.ox, self.oy - self._scroll_y)
         sx = self.sx
         center = int(Qt.AlignmentFlag.AlignCenter)
         selection = self._selection_spans()

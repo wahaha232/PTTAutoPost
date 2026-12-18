@@ -1918,7 +1918,8 @@ def test_keyboard_returns_to_the_terminal_after_typing_and_signature_choice(win,
 
 def test_ptt_screen_images_show_inline_and_can_be_turned_off(win, monkeypatch):
     shown = []
-    monkeypatch.setattr(win.term, "set_inline_images", lambda images, size: shown.append(list(images)))
+    monkeypatch.setattr(win.term, "set_inline_images",
+                      lambda images, size, width_ratio=1.0: shown.append(list(images)))
     win._term_image_mode = "compact"
     win.term_image_mode.setCurrentIndex(win.term_image_mode.findData("compact"))
     win.term.s.screen.feed("\r\n".join(["", "https://i.imgur.com/a.jpg"]).encode("cp950"))

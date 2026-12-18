@@ -99,3 +99,24 @@ def test_inline_image_is_drawn_under_its_link_and_click_opens_it(qapp, monkeypat
     term.mousePressEvent(mouse_event(QEvent.Type.MouseButtonPress, pos, Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton))
     term.mouseReleaseEvent(mouse_event(QEvent.Type.MouseButtonRelease, pos, Qt.MouseButton.LeftButton))
     assert activated == [link.url]
+
+def test_fill_mode_inline_images_scroll_without_compressing_the_grid(qapp, monkeypatch):
+    term = TerminalWidget(PttSession(), fill=True)
+    term.resize(900, 400)
+    term.s.screen.feed(b"top\r\nhttps://i.imgur.com/a.jpg\r\nbottom")
+    term._refresh_links()
+    term.show()
+    QApplication.processEvents()
+    link = next(link for link in term.links() if link.url.endswith("a.jpg"))
+    px_before, ch_before = term.draw_font.pixelSize(), term.ch
+    monkeypatch.setattr(term.inline_images._pool, "start", lambda task: None)
+    term.set_inline_images([(link.url, link.row, link.start_col, link.end_col)], QSize(96, 72))
+    assert term.draw_font.pixelSize() == px_before and abs(term.ch - ch_before) < 1e-6
+    assert term._scrollbar.isVisible() and term._scrollbar.maximum() > 0
+    rect = term._inline_image_rects()[0][1]
+    assert abs(rect.width() - term.cw * term.s.screen.cols) < 1e-6     # width follows the grid width
+    assert rect.top() >= term.oy + (link.row + 1) * term.ch - 1e-6
+    term._scrollbar.setValue(term._scrollbar.maximum())
+    assert term._scroll_y == term._scrollbar.maximum() > 0
+    term.clear_inline_images()
+    assert not term._scrollbar.isVisible() and term._scroll_y == 0

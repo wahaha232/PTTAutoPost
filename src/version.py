@@ -1,5 +1,5 @@
 """Single source of truth for the application version (bump it on every delivered change)."""
-__version__ = "0.8.44"
+__version__ = "0.8.45"
 BUILD_DATE = "2026/12/18"
 APP_NAME = "PTT AutoPost"
 
@@ -15,6 +15,16 @@ SPONSOR_MESSAGE = (
 # newest first; tests/test_version.py enforces: CHANGELOG[0] == (__version__, BUILD_DATE)
 # Only recent versions are kept here; older history: git log / GitHub Releases.
 CHANGELOG = [
+    ("0.8.45", "2026/12/18", [
+        "PTT inline images now follow PTT Star-style layout: previews scale to the terminal article "
+        "width (compact/normal/full = 35%/65%/100%) while keeping the original aspect ratio, and are "
+        "inserted directly below their link.",
+        "Opening inline images no longer compresses the terminal grid or font. Inline content extends "
+        "below the 24-row screen and scrolls vertically as one page with the mouse wheel or scrollbar; "
+        "hit-testing, selection, link hover and image clicks follow the scrolled position.",
+        "Image decoding is sized to the responsive display width, previews reflow when loading finishes "
+        "or the terminal resizes, and the scrollbar appears only when inline images overflow.",
+    ]),
     ("0.8.44", "2026/12/18", [
         "Fixed assisted login on PTT2 in new terminal tabs: the official ws.ptt2.cc WebSocket and "
         "ssh bbs@ptt2.cc endpoints are now trusted alongside PTT, while lookalike hosts and other "
