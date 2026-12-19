@@ -175,7 +175,7 @@ jobs:
         with:
           name: PTTAutoPost-${{ steps.ver.outputs.tag }}
           path: dist/release-assets/
-          retention-days: 14
+          retention-days: 7
 
       - name: 建立 GitHub Release
         if: github.ref_type == 'tag' || inputs.publish
