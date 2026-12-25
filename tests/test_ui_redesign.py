@@ -124,7 +124,7 @@ def test_settings_center_categories_and_filter(qapp, tmp_path):
     db = Database(tmp_path / "ui_settings_center.db")
     win = MainWindow(db)
     try:
-        assert win.settings_nav.count() == 6
+        assert win.settings_nav.count() == 7
         win.settings_nav.setCurrentRow(3)
         assert win.settings_stack.currentIndex() == 3
 
