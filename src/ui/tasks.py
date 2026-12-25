@@ -11,7 +11,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Signal
 
-from .. import sites, update
+from .. import feeds, sites, update
 from ..errors import ToolError
 from ..logging_setup import get_logger
 from ..net.image import download_images_zip
@@ -57,6 +57,58 @@ class FetchTask(BackgroundTask):
             log.exception("unexpected error while fetching/parsing")
             if not self._cancel.is_set():
                 self.signals.failed.emit("擷取時發生未預期的錯誤。", f"{type(e).__name__}: {e}")
+
+
+class _FeedSignals(TaskSignals):
+    progress = Signal(object, str, object)   # feeds.Item, board, ParseResult
+    done = Signal(object, object)            # source errors (messages), links that failed
+
+
+class FeedTask(BackgroundTask):
+    """Read every RSS source and fetch its new matching articles, one at a time (fetch() spaces the requests)."""
+
+    def __init__(self, sources: list[dict], skip: set[str], limit: int):
+        super().__init__()
+        self.sources, self.skip, self.limit = sources, set(skip), limit
+        self.signals = _FeedSignals()
+        self._cancel = threading.Event()
+
+    def cancel(self) -> None:
+        self._cancel.set()
+
+    def work(self) -> None:
+        errors: list[str] = []
+        failed: list[str] = []
+        for src in self.sources:
+            try:
+                self._one_source(src, failed)
+            except ToolError as e:
+                errors.append(f"{src['url']}：{e.message}")
+            except Exception as e:  # noqa: BLE001  (one bad source must not stop the others)
+                log.exception("unexpected error in news source")
+                errors.append(f"{src['url']}：發生未預期的錯誤（{type(e).__name__}）。")
+            if self._cancel.is_set():
+                return
+        self.signals.done.emit(errors, failed)
+
+    def _one_source(self, src: dict, failed: list[str]) -> None:
+        items = feeds.parse_feed(fetch(src["url"], cancel=self._cancel, feed=True).html)
+        new = [i for i in items if i.link not in self.skip and feeds.matches(i, src["keywords"])]
+        for item in new[:self.limit]:
+            if item.link in self.skip:                       # listed twice in the same feed
+                continue
+            self.skip.add(item.link)
+            try:
+                f = fetch(item.link, cancel=self._cancel)
+                res = parse(f.html, f.final_url, f.warnings)
+            except Exception as e:  # noqa: BLE001  (a bad article must not stop the rest)
+                log.info("feed article failed: %s | %s", item.link, e)
+                failed.append(item.link)
+                res = None
+            if self._cancel.is_set():
+                return
+            if res is not None:
+                self.signals.progress.emit(item, src["board"], res)
 
 
 class _UpdateSignals(TaskSignals):

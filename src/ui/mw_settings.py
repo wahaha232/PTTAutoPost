@@ -390,6 +390,9 @@ class SettingsMixin:
             (card_sponsor, "贊助 sponsor"),
         ])
 
+        # ---- Category 6: 新聞抓取 ----
+        make_category("新聞抓取", icons.BROWSER, [(self._build_feeds_card(), "新聞 抓取 rss 關鍵字 定時 草稿 feed news")])
+
         body.addWidget(self.settings_nav)
         body.addWidget(self.settings_stack, 1)
         outer.addLayout(body, 1)

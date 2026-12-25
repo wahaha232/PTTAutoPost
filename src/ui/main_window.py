@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox,
                                QSpinBox, QSplitter, QStackedWidget, QSystemTrayIcon, QTabWidget, QVBoxLayout,
                                QWidget)
 
-from .. import boards, compose, conn_history, pttmoney, update
+from .. import boards, compose, conn_history, feeds, pttmoney, update
 from ..errors import ToolError
 from ..links import find_image_links, is_auto_open_image_url, validate_http_url
 from ..logging_setup import get_logger
@@ -39,6 +39,7 @@ from .icon import app_icon
 from .image_viewer import ImageHoverPreview, ImageViewer, InlineImageStrip
 from .mw_disguise import DisguiseMixin
 from .mw_drafts import DraftsMixin
+from .mw_feeds import FeedsMixin
 from .mw_settings import SettingsMixin
 from .mw_sites import SitesMixin
 from .mw_tray import TrayMixin
@@ -117,7 +118,7 @@ class ConnectionTab:
             setattr(self, name, None)
 
 
-class MainWindow(DisguiseMixin, DraftsMixin, SettingsMixin, UpdateMixin, SitesMixin, TrayMixin, QMainWindow):
+class MainWindow(DisguiseMixin, DraftsMixin, FeedsMixin, SettingsMixin, UpdateMixin, SitesMixin, TrayMixin, QMainWindow):
     _FIELDS_REF = FIELDS
     _TYPE_HELP_REF = TYPE_HELP
     _CURSOR_STYLES_REF = CURSOR_STYLES
@@ -2420,7 +2421,7 @@ class MainWindow(DisguiseMixin, DraftsMixin, SettingsMixin, UpdateMixin, SitesMi
             self.notes.setPlainText("")
             self.states["body"] = res.body.status if res.body.value else "missing"
             t = res.title.value or ""
-            self.w["post_title"].setText("" if not t else t if t.lstrip().startswith("[") else "[新聞] " + t)
+            self.w["post_title"].setText(feeds.post_title(t))
             self.states["post_title"] = "edited" if res.title.value else "missing"
             self.url_in.setText(fetched.url)
         finally:
@@ -3134,7 +3135,7 @@ class MainWindow(DisguiseMixin, DraftsMixin, SettingsMixin, UpdateMixin, SitesMi
     # ================================================================== lifecycle
     # every attribute that may hold a running background task (see _start_task)
     _TASK_ATTRS = ("_task", "_update_check_task", "_update_download_task", "_shorten_task",
-                   "_site_check_task", "_zip_task", "_upload_task")
+                   "_site_check_task", "_zip_task", "_upload_task", "_feed_task")
 
     def _start_task(self, attr: str, task, **slots) -> None:
         """Connect task.signals.<name> to each slot, remember it in `attr` (for cancel) and run it."""
@@ -3146,6 +3147,7 @@ class MainWindow(DisguiseMixin, DraftsMixin, SettingsMixin, UpdateMixin, SitesMi
     def _cancel_background_tasks(self) -> None:
         """Stop touching widgets after destruction: cancel fetch sleeps and cut every signal."""
         self._close_image_viewer()
+        self._feed_timer.stop()
         for attr in self._TASK_ATTRS:
             task = getattr(self, attr, None)
             if task is None:

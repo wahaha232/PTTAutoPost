@@ -367,7 +367,7 @@ def _host_of(url: str) -> str:
 
 def fetch(raw_url: str, timeout: float = TIMEOUT, max_bytes: int = MAX_BYTES,
           ignore_robots: bool = False, min_interval: float = 2.0,
-          cancel: threading.Event | None = None) -> Fetched:
+          cancel: threading.Event | None = None, feed: bool = False) -> Fetched:
     url = validate_url(raw_url)
     warnings: list[str] = []
     host = _host_of(url)
@@ -415,7 +415,8 @@ def fetch(raw_url: str, timeout: float = TIMEOUT, max_bytes: int = MAX_BYTES,
             if r.status_code >= 400:
                 raise FetchError(f"網站回應錯誤 HTTP {r.status_code}。", "http")
             ctype = r.headers.get("Content-Type", "")
-            if not re.search(r"text/html|application/xhtml\+xml", ctype, re.I):         # not SVG / feeds / arbitrary XML
+            allowed = r"text/html|[/+]xml" if feed else r"text/html|application/xhtml\+xml"     # articles: not SVG / feeds / arbitrary XML
+            if not re.search(allowed, ctype, re.I):
                 raise FetchError(f"內容類型不是網頁（{ctype or '未知'}）。", "type")
             chunks, total = [], 0
             try:

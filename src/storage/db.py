@@ -119,6 +119,10 @@ class Database:
                 self.conn.executescript("""
                 ALTER TABLE drafts ADD COLUMN reply_mode INTEGER NOT NULL DEFAULT 0;
                 PRAGMA user_version=3;""")
+        # Additive table, so no version bump: an older program (e.g. after a rolled-back update) can still open the file.
+        with self.conn:
+            self.conn.execute("CREATE TABLE IF NOT EXISTS feed_items("
+                              "url TEXT PRIMARY KEY, draft_id INTEGER NOT NULL, seen_at TEXT NOT NULL)")
 
     # ---------------------------------------------------------------- drafts
     def save_draft(self, data: dict, draft_id: int | None = None) -> int:
@@ -163,6 +167,24 @@ class Database:
         with self.conn:
             cur = self.conn.execute("DELETE FROM drafts WHERE id=?", (draft_id,))
         return cur.rowcount > 0
+
+    # ---------------------------------------------------------------- news feeds
+    def save_feed_draft(self, link: str, data: dict) -> int:
+        """Store a fetched article and remember its link, which outlives the draft (deleted news stays deleted)."""
+        did = self.save_draft(data)
+        try:
+            with self.conn:
+                self.conn.execute("INSERT OR REPLACE INTO feed_items(url,draft_id,seen_at) VALUES(?,?,?)", (link, did, now()))
+        except sqlite3.Error as e:
+            raise StorageError("記錄已抓取的新聞失敗。", str(e)) from e
+        return did
+
+    def known_article_urls(self) -> set[str]:
+        """Links already fetched from a feed plus the URLs of all current drafts."""
+        return {r[0] for r in self.conn.execute("SELECT url FROM feed_items UNION SELECT url FROM drafts WHERE url<>''")}
+
+    def feed_draft_ids(self) -> set[int]:
+        return {r[0] for r in self.conn.execute("SELECT draft_id FROM feed_items")}
 
     def set_input_state(self, draft_id: int, state: str) -> None:
         if state not in INPUT_STATES:

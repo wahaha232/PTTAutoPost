@@ -155,11 +155,14 @@ class DraftsMixin:
 
     def reload_drafts(self):
         self.draft_list.clear()
+        from_feed = self.db.feed_draft_ids()
         for d in self.db.list_drafts(self.search.text()):
             ts = _format_local_time(d["updated_at"])
             state_lbl = _STATE_LABELS.get(d["input_state"], (d["input_state"], "muted"))[0]
             board_part = f"[{d['board']}] " if d.get("board") else ""
             title = d["post_title"] or d["title"] or "(無標題)"
+            if d["id"] in from_feed:
+                state_lbl += " · 自動抓取" + ("" if d["body_status"] == "likely_complete" else "（需檢查）")
             it = QListWidgetItem(f"#{d['id']}  {board_part}{title}\n{state_lbl} · {ts}")
             it.setData(Qt.ItemDataRole.UserRole, d["id"])
             self.draft_list.addItem(it)
