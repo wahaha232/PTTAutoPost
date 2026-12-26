@@ -1,6 +1,6 @@
 """Single source of truth for the application version (bump it on every delivered change)."""
-__version__ = "0.8.45"
-BUILD_DATE = "2026/12/18"
+__version__ = "0.8.46"
+BUILD_DATE = "2026/12/27"
 APP_NAME = "PTT AutoPost"
 
 # Sponsorship: leave SPONSOR_URL empty to hide the whole block. Must be an http/https URL.
@@ -15,6 +15,13 @@ SPONSOR_MESSAGE = (
 # newest first; tests/test_version.py enforces: CHANGELOG[0] == (__version__, BUILD_DATE)
 # Only recent versions are kept here; older history: git log / GitHub Releases.
 CHANGELOG = [
+    ("0.8.46", "2026/12/27", [
+        "New Settings page \"新聞抓取\": reads RSS/Atom sources on a schedule (off by default) or on demand and "
+        "saves news matching your keywords as drafts, with a per-source default board. Fetched news is never "
+        "fetched twice, even after its draft is deleted.",
+        "Drafts created this way are marked 自動抓取 (plus 需檢查 when the article text may be incomplete). "
+        "Posting stays manual and the post format is unchanged.",
+    ]),
     ("0.8.45", "2026/12/18", [
         "PTT inline images now follow PTT Star-style layout: previews scale to the terminal article "
         "width (compact/normal/full = 35%/65%/100%) while keeping the original aspect ratio, and are "
