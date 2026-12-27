@@ -80,9 +80,13 @@ class DraftsMixin:
         self.chk_draft_feeds = QCheckBox("每小時自動更新來源")
         self.chk_draft_feeds.setToolTip("程式開著或縮到系統匣時，每小時抓一次新聞存成草稿；來源與關鍵字在「設定 → 新聞抓取」。")
         self.btn_draft_feeds = QPushButton("立即更新來源")
+        self.btn_clear_feeds = QPushButton("全部清除來源")
+        self.btn_clear_feeds.setProperty("variant", "danger")
+        self.btn_clear_feeds.setToolTip("刪除所有標示「自動抓取」的草稿；自己建立的草稿不受影響。")
         self.lbl_draft_feeds = note_label("")
         feed_row.addWidget(self.chk_draft_feeds)
         feed_row.addWidget(self.btn_draft_feeds)
+        feed_row.addWidget(self.btn_clear_feeds)
         feed_row.addWidget(self.lbl_draft_feeds, 1)
         self._drafts_header_card.body_layout.addLayout(feed_row)
         lay.addWidget(self._drafts_header_card)
@@ -126,6 +130,7 @@ class DraftsMixin:
         self.search.textChanged.connect(lambda _t: self._search_timer.start())
         self.search.returnPressed.connect(self.reload_drafts)
         self.btn_open.clicked.connect(self.open_selected)
+        self.btn_clear_feeds.clicked.connect(self.clear_feed_drafts)
         self.draft_list.itemDoubleClicked.connect(lambda _i: self.open_selected())
         self.draft_list.currentItemChanged.connect(lambda cur, _prev: self._update_draft_preview(cur))
         self.btn_delete.clicked.connect(self.delete_selected)
@@ -344,6 +349,27 @@ class DraftsMixin:
         self._set_article_panel_visible(True)
         self.article_tabs.setCurrentIndex(1)
         self._update_type_buttons()
+
+    def clear_feed_drafts(self):
+        if self._article_typer().running or self._feed_task is not None:
+            self._notice("輸入或抓取進行中，請稍後再清除。")
+            return
+        from_feed = self.db.feed_draft_ids()
+        count = sum(d["id"] in from_feed for d in self.db.list_drafts())
+        if not count:
+            self._notice("目前沒有自動抓取的草稿。")
+            return
+        if QMessageBox.question(
+                self, "全部清除來源",
+                f"確定刪除全部 {count} 篇自動抓取的草稿？包含您修改過的，此動作無法復原。\n\n"
+                "自己建立的草稿會保留；刪掉的新聞不會再抓回來。") != QMessageBox.StandardButton.Yes:
+            return
+        if self.draft_id in from_feed:                     # the open draft goes too
+            self._dirty = False
+            self._reset_article_fields()
+        self.db.delete_feed_drafts()
+        self.reload_drafts()
+        self._notice(f"已清除 {count} 篇自動抓取的草稿。", level="success")
 
     def delete_selected(self):
         it = self.draft_list.currentItem()

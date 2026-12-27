@@ -80,7 +80,7 @@ class FeedsMixin:
         card.body_layout.addLayout(buttons)
         card.body_layout.addWidget(self.lbl_feeds)
         card.body_layout.addWidget(note_label(
-            "標題或摘要含任一關鍵字就會抓；關鍵字留空＝全部都抓；前面加「-」＝排除（例如 -美式足球）。抓過的新聞不會重複抓，刪掉草稿也不會再抓回來。"
+            "只抓今天和前兩天的新聞。標題或摘要含任一關鍵字就會抓；關鍵字留空＝全部都抓；前面加「-」＝排除（例如 -美式足球）。抓過的新聞不會重複抓，刪掉草稿也不會再抓回來。"
             "轉貼前請自行確認內容與看板規定。"))
 
         self._feed_task = None

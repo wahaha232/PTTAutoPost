@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from email.utils import parsedate_to_datetime
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from lxml import etree
@@ -23,6 +25,7 @@ DEFAULT_SOURCES = [
     {"url": "https://www.nownews.com/newsSitemap-daily.xml", "keywords": FOOTBALL, "board": ""},
     {"url": "https://www.chinatimes.com/sports/soccer/", "keywords": FOOTBALL, "board": ""},   # list page: no RSS
 ]
+DAYS_BACK = 2             # today and the two calendar days before it
 LEAD_CHARS = 200          # some feeds put the whole article in the summary, ending in unrelated section names
 _TRACKING = re.compile(r"^(?:utm_\w+|at_medium|at_campaign)=", re.I)
 
@@ -32,6 +35,23 @@ class Item:
     title: str
     link: str
     summary: str
+    day: date | None = None           # local publication date
+
+
+def _day(text: str) -> date | None:
+    """Local calendar date of an ISO or RSS (RFC 822) time; None when missing or unreadable."""
+    for parse in (datetime.fromisoformat, parsedate_to_datetime):
+        try:
+            when = parse(text.strip())
+            return (when.astimezone() if when.tzinfo else when).date()
+        except (ValueError, TypeError, OverflowError, OSError):
+            continue
+    return None
+
+
+def recent(item: Item, today: date) -> bool:
+    """shortcut: undated news counts as recent, check the article's own date if a source without dates is added."""
+    return item.day is None or item.day >= today - timedelta(days=DAYS_BACK)
 
 
 def clean_link(url: str) -> str:
@@ -55,8 +75,9 @@ def _list_page(root, base: str) -> list[Item]:
         except ValueError:
             continue
         if title and link.startswith(("http://", "https://")):
-            links.setdefault(link, title)
-    return [Item(title, link, "") for link, title in links.items()]
+            when = a.xpath("ancestor::*[self::h2 or self::h3 or self::h4][1]/following-sibling::*/descendant-or-self::time/@datetime")
+            links.setdefault(link, Item(title, link, "", _day(when[0]) if when else None))
+    return list(links.values())
 
 
 def parse_feed(text: str, base: str = "") -> list[Item]:
@@ -79,7 +100,7 @@ def parse_feed(text: str, base: str = "") -> list[Item]:
         kind = _local(el)
         if kind not in ("item", "entry", "url"):
             continue
-        title = link = summary = ""
+        title = link = summary = published = updated = ""
         for c in el.iter() if kind == "url" else el:       # sitemap: the title sits inside <news:news>
             name, value = _local(c), "".join(c.itertext()).strip() if isinstance(c.tag, str) else ""
             if name == "title" and not title:
@@ -88,12 +109,16 @@ def parse_feed(text: str, base: str = "") -> list[Item]:
                 link = value or c.get("href", "").strip()
             elif name in ("description", "summary") and not summary:
                 summary = re.sub(r"<[^>]+>", " ", value)
+            elif name in ("pubdate", "published", "publication_date", "date") and not published:
+                published = value
+            elif name in ("updated", "lastmod") and not updated:
+                updated = value
         try:
             link = clean_link(link)
         except ValueError:                                # malformed URL such as "http://[bad"
             continue
         if link.startswith(("http://", "https://")):
-            items.append(Item(title, link, summary))
+            items.append(Item(title, link, summary, _day(published or updated)))
     return items
 
 

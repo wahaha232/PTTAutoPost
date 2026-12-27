@@ -1,9 +1,11 @@
 """Scheduled news fetching: feed parsing, dedupe, and drafts identical to a manual fetch."""
 import threading
+from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QMessageBox
 
 from conftest import wait_until
 from src import feeds
@@ -25,6 +27,7 @@ class FeedHandler(BaseHTTPRequestHandler):
             body = ("<?xml version='1.0' encoding='big5'?><rss><channel><link>http://x.test/</link>"
                     f"<item><title>切爾西贏球</title><link>{base}/a1?at_medium=RSS&amp;at_campaign=rss</link></item>"
                     f"<item><title>壞掉的切爾西</title><link>{base}/missing</link></item>"
+                    f"<item><title>過期的切爾西</title><link>{base}/a3</link><pubDate>Mon,02 Nov 2026 10:00:00  +0800</pubDate></item>"
                     f"<item><title>無關新聞</title><link>{base}/a2</link></item></channel></rss>")
         elif self.path.startswith("/a"):
             body = ARTICLE.format(t="切爾西贏球")
@@ -82,6 +85,47 @@ def test_list_page_headlines_become_items():
             "<h3><a href='//b.test/2'>乙</a></h3><h4><a href='/n/1'>重複</a></h4><h3><a href='javascript:;'>無</a></h3></body></html>")
     assert [(i.title, i.link) for i in feeds.parse_feed(page, "https://a.test/sports/")] == [
         ("足球》甲", "https://a.test/n/1"), ("乙", "https://b.test/2")]
+
+
+@pytest.mark.parametrize("text", ["2026-12-26 12:10", "2026-12-26T12:12:00+08:00", "Sat, 26 Dec 2026 12:05:40 +0800",
+                                  "Sat,26 Dec 2026 12:52:00  +0800"])
+def test_publication_date_formats_of_the_sources(text):
+    local = datetime.fromisoformat("2026-12-26T12:30:00+08:00").astimezone().date() if "+08" in text else date(2026, 12, 26)
+    item = feeds.parse_feed(f"<rss><channel><item><title>T</title><link>https://a.test/1</link><pubDate>{text}</pubDate></item></channel></rss>")[0]
+    assert item.day == local
+
+
+def test_only_today_and_the_two_days_before_are_recent():
+    today = date(2026, 12, 27)
+    days = {n: feeds.recent(feeds.Item("T", "https://a.test/1", "", today - timedelta(days=n)), today) for n in range(4)}
+    assert days == {0: True, 1: True, 2: True, 3: False}
+    assert feeds.recent(feeds.Item("T", "https://a.test/1", ""), today)          # undated
+
+
+def test_dates_in_a_sitemap_and_on_a_list_page():
+    sm = feeds.parse_feed("<urlset xmlns:n='urn:n'><url><loc>https://a.test/1</loc><lastmod>2026-12-27</lastmod>"
+                          "<n:news><n:publication_date>2026-12-20</n:publication_date><n:title>T</n:title></n:news></url></urlset>")
+    assert sm[0].day == date(2026, 12, 20)
+    page = feeds.parse_feed("<html><body><div><h3><a href='/1'>甲</a></h3></div><div><h3><a href='/2'>乙</a></h3>"
+                            "<div><time datetime='2026-12-26 04:10'>x</time></div></div></body></html>", "https://a.test/")
+    assert [i.day for i in page] == [None, date(2026, 12, 26)]
+
+
+def test_clear_all_removes_only_fetched_drafts(win, server, monkeypatch):  # noqa: F811
+    mine = win.db.save_draft({"post_title": "我的草稿", "body": "x"})
+    set_source(win, server + "/rss", "切爾西")
+    run_feed(win)
+    win.reload_drafts()
+    win.draft_list.setCurrentRow(next(i for i in range(2) if win.draft_list.item(i).data(Qt.ItemDataRole.UserRole) != mine))
+    win.open_selected()
+    monkeypatch.setattr(QMessageBox, "question", lambda *_a: QMessageBox.StandardButton.No)
+    win.clear_feed_drafts()
+    assert len(win.db.list_drafts()) == 2
+    monkeypatch.setattr(QMessageBox, "question", lambda *_a: QMessageBox.StandardButton.Yes)
+    win.clear_feed_drafts()
+    assert [d["id"] for d in win.db.list_drafts()] == [mine] and win.draft_id is None
+    run_feed(win)
+    assert len(win.db.list_drafts()) == 1                    # cleared news is not fetched again
 
 
 def test_keywords_ignore_the_tail_of_a_full_text_summary():

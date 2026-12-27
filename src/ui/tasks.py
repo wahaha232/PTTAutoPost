@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import tempfile
 import threading
+from datetime import date
 from pathlib import Path
 
 from PySide6.QtCore import Signal
@@ -94,7 +95,8 @@ class FeedTask(BackgroundTask):
     def _one_source(self, src: dict, failed: list[str]) -> None:
         page = fetch(src["url"], cancel=self._cancel, feed=True)
         items = feeds.parse_feed(page.html, page.final_url)
-        new = [i for i in items if i.link not in self.skip and feeds.matches(i, src["keywords"])]
+        today = date.today()
+        new = [i for i in items if i.link not in self.skip and feeds.recent(i, today) and feeds.matches(i, src["keywords"])]
         for item in new[:self.limit]:
             if item.link in self.skip:                       # listed twice in the same feed
                 continue

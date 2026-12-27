@@ -186,6 +186,11 @@ class Database:
     def feed_draft_ids(self) -> set[int]:
         return {r[0] for r in self.conn.execute("SELECT draft_id FROM feed_items")}
 
+    def delete_feed_drafts(self) -> int:
+        """Delete every automatically fetched draft; their links stay known, so the same news is not fetched again."""
+        with self.conn:
+            return self.conn.execute("DELETE FROM drafts WHERE id IN (SELECT draft_id FROM feed_items)").rowcount
+
     def set_input_state(self, draft_id: int, state: str) -> None:
         if state not in INPUT_STATES:
             raise StorageError(f"未知的輸入狀態 {state}")

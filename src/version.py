@@ -1,5 +1,5 @@
 """Single source of truth for the application version (bump it on every delivered change)."""
-__version__ = "0.8.48"
+__version__ = "0.8.49"
 BUILD_DATE = "2026/12/27"
 APP_NAME = "PTT AutoPost"
 
@@ -15,6 +15,10 @@ SPONSOR_MESSAGE = (
 # newest first; tests/test_version.py enforces: CHANGELOG[0] == (__version__, BUILD_DATE)
 # Only recent versions are kept here; older history: git log / GitHub Releases.
 CHANGELOG = [
+    ("0.8.49", "2026/12/27", [
+        "News sources only fetch news published today or in the two days before.",
+        "Drafts page: \"全部清除來源\" deletes all automatically fetched drafts after a confirmation; your own drafts stay.",
+    ]),
     ("0.8.48", "2026/12/27", [
         "Anti-idle (Settings > 連線與代理, on by default): after about 3 minutes without input the program asks the "
         "station to redraw the screen (Ctrl-L) so an idle connection is not dropped. It never moves the cursor, "
