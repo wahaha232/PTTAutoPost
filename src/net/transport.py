@@ -11,10 +11,11 @@ from __future__ import annotations
 
 import shutil
 
-from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QUrl, Signal
+from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QRunnable, QThreadPool, QUrl, Signal
 from PySide6.QtNetwork import QNetworkRequest
 
 from ..logging_setup import get_logger
+from .hostkeys import HostKeyError, scan_host_key
 from .telnet import IacFilter
 
 log = get_logger("net")
@@ -23,6 +24,7 @@ log = get_logger("net")
 class Transport(QObject):
     """One connection attempt.  Signals are always protocol-agnostic."""
 
+    connecting = Signal()            # network attempt starts now (the client times it from here)
     opened = Signal()
     data = Signal(bytes)
     errorOccurred = Signal(str)
@@ -120,6 +122,7 @@ class WebSocketTransport(Transport):
         opts = QWebSocketHandshakeOptions()
         opts.setSubprotocols(["binary"])
         self._opts = opts                                   # keep a reference for the handshake
+        self.connecting.emit()
         self._socket.open(QNetworkRequest(QUrl(self._url)), opts)
 
     def send(self, data: bytes) -> bool:
@@ -178,6 +181,7 @@ class TelnetTransport(Transport):
 
     def open(self) -> None:
         log.info("connecting telnet to %s:%s (plaintext)", self._host, self._port)
+        self.connecting.emit()
         self._socket.connectToHost(self._host, self._port)
 
     def send(self, data: bytes) -> bool:
@@ -225,7 +229,29 @@ class TelnetTransport(Transport):
             self.closed.emit("Telnet 連線中斷（伺服器關閉連線）。")
 
 
+class _HostKeyScan(QRunnable):
+    """ssh-keyscan takes up to 7 seconds: run it off the GUI thread and hand the result back by signal."""
+
+    def __init__(self, transport: "SshTransport", host: str, port: int):
+        super().__init__()
+        self._transport, self._host, self._port = transport, host, port
+
+    def run(self) -> None:
+        try:
+            result = scan_host_key(self._host, self._port)
+        except HostKeyError as e:
+            result = e
+        except Exception as e:  # noqa: BLE001  (a broken scan must fail closed, not hang the connection)
+            result = HostKeyError(f"主機金鑰確認失敗（{type(e).__name__}）。")
+        try:
+            self._transport.hostKeyScanned.emit(result)
+        except RuntimeError:                               # the transport was closed and deleted meanwhile
+            pass
+
+
 class SshTransport(Transport):
+    hostKeyScanned = Signal(object)                        # HostKey or HostKeyError
+
     def __init__(self, parent, host: str, user: str, port: int, connect_timeout_ms: int,
                  host_key_check=None, known_hosts_path=None):
         super().__init__(parent)
@@ -237,6 +263,7 @@ class SshTransport(Transport):
         self._opened = False
         self._ssh = shutil.which("ssh")
         self._socket = None
+        self.hostKeyScanned.connect(self._on_host_key)
         if self._ssh:
             proc = QProcess(self)
             env = QProcessEnvironment.systemEnvironment()
@@ -260,13 +287,25 @@ class SshTransport(Transport):
             self.errorOccurred.emit("找不到系統 SSH 用戶端（ssh.exe），無法使用 SSH 連線。")
             return
         if self._host_key_check is not None:
-            try:
-                ok, reason = self._host_key_check(self._host, self._port)
-            except Exception as e:  # noqa: BLE001  (a broken check must fail closed)
-                ok, reason = False, f"主機金鑰確認失敗（{type(e).__name__}）。"
-            if not ok:
-                self.errorOccurred.emit(f"SSH 主機金鑰驗證失敗：{reason}")
-                return
+            QThreadPool.globalInstance().start(_HostKeyScan(self, self._host, self._port))
+        else:
+            self._start_ssh()
+
+    def _on_host_key(self, scanned) -> None:
+        if self._closing or self._socket is None:
+            return
+        try:
+            ok, reason = self._host_key_check(self._host, self._port, scanned)
+        except Exception as e:  # noqa: BLE001  (a broken check must fail closed)
+            ok, reason = False, f"主機金鑰確認失敗（{type(e).__name__}）。"
+        if self._closing:
+            return
+        if not ok:
+            self.errorOccurred.emit(f"SSH 主機金鑰驗證失敗：{reason}")
+            return
+        self._start_ssh()
+
+    def _start_ssh(self) -> None:
         if self._known_hosts_path:
             # OpenSSH splits an unquoted UserKnownHostsFile value on whitespace; quote the
             # path so a portable folder such as "...\VS CODE\..." is still one file.
@@ -281,6 +320,7 @@ class SshTransport(Transport):
         if self._closing or self._socket is None:
             return
         log.info("connecting ssh to %s@%s:%s", self._user, self._host, self._port)
+        self.connecting.emit()
         self._socket.start(self._ssh, [
             "-tt",                                     # force a remote PTY even though stdin/stdout are pipes
             "-o", "BatchMode=yes",                     # PTT uses "none" auth; never wait for an invisible prompt

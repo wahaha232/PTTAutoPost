@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 import time
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetricsF, QGuiApplication, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QScrollBar, QSizePolicy, QWidget
 
@@ -141,6 +141,7 @@ class TerminalWidget(QWidget):
         self.stretch = False                            # True: distort glyphs so the grid fills the area completely
         self._adv: dict[str, float] = {}
         self._links: list[Link] = []
+        self._painted: list = []                        # per-row content already scheduled for painting
         self._hover_link: Link | None = None
         self._press_link: Link | None = None
         self.inline_images = InlineTerminalImages(self)
@@ -256,7 +257,29 @@ class TerminalWidget(QWidget):
         elif not self._sel_selecting:
             self.clear_selection()
         self._refresh_links()
-        self.update()
+        self._update_changed_rows()
+
+    def _update_changed_rows(self) -> None:
+        """Repaint only what changed: a full 24x80 repaint per received chunk froze the window."""
+        scr = self.s.screen
+        merged = merged_push_rows(scr) if self.push_merge and not self.notepad else {}
+        links: dict[int, list] = {}
+        for link in self._links:
+            links.setdefault(link.row, []).append((link.start_col, link.end_col))
+        rows = [(tuple(row), merged.get(y), links.get(y), scr.cur.x if scr.cur.y == y else None)
+                for y, row in enumerate(scr.grid)]
+        old, self._painted = self._painted, rows
+        if len(old) != len(rows) or self.inline_images.images or self.has_selection():
+            self.update()
+            return
+        for y, row in enumerate(rows):
+            if row != old[y]:
+                self.update(self._row_rect(y))
+
+    def _row_rect(self, y: int) -> QRect:
+        """Full-width strip of one grid row, with room for the pixels that spill over its edges."""
+        top = self.oy - self._scroll_y + y * self.ch
+        return QRectF(0, top - 2, self.width(), self.ch + 4).toAlignedRect()
 
     def _refresh_links(self) -> None:
         self._links = find_links(self.s.screen)
@@ -1076,8 +1099,9 @@ class TerminalWidget(QWidget):
                 p.drawText(box, center, msg)
         p.setBrush(Qt.BrushStyle.NoBrush)
 
-    def paintEvent(self, _e):
+    def paintEvent(self, e):
         p = QPainter(self)
+        dirty = None if self.inline_images.images else e.region()
         p.setFont(self.draw_font)
         scr, cw, ch = self.s.screen, self.cw, self.ch
         fm = QFontMetricsF(self.draw_font)
@@ -1093,6 +1117,8 @@ class TerminalWidget(QWidget):
         merged = merged_push_rows(scr) if self.push_merge and not notepad else {}
         tops, _content_h, _bands, placements = self._row_layout(cw, ch)
         for y, row in enumerate(scr.grid):
+            if dirty is not None and not dirty.intersects(self._row_rect(y)):
+                continue
             top = tops[y] if y < len(tops) else y * ch
             spans = selection.get(y)
             picked = None

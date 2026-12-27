@@ -172,6 +172,22 @@ class SitesMixin:
         if err:
             self._site_error(err)
             return
+        self._add_bookmark(site)
+
+    def bookmark_pane(self, pane) -> None:
+        """Add the station of a terminal tab (connected, or typed in the endpoint box) to the bookmarks."""
+        try:
+            site = sites.site_from_url(self._pane_url(pane), self._pane_title(pane)[2:])
+        except ValueError:                                  # e.g. a port that is not a number
+            self._site_error("端點格式不正確，無法加入書籤。")
+            return
+        err = sites.validate_site(site["name"], site["protocol"], site["host"], site["port"], site["path"], site["note"], site["user"])
+        if err:
+            self._site_error(err)
+            return
+        self._add_bookmark(site)
+
+    def _add_bookmark(self, site: dict) -> None:
         items = self.db.site_bookmarks()
         if any(s["protocol"] == site["protocol"] and s["host"].lower() == site["host"].lower()
                and int(s["port"]) == site["port"] for s in items):
@@ -236,6 +252,21 @@ class SitesMixin:
         self.lbl_site_test.setText(msg)
         self._notice(msg)
 
+    def _open_station(self, url: str, name: str = "") -> None:
+        """Connect in the current terminal tab when it is idle, otherwise in a new one."""
+        if self.session.client.state is State.DISCONNECTED:
+            self.url_box.setEditText(url)
+            if getattr(self, "_active_pane", None) is not None:
+                self._active_pane.station_name = name
+                self._active_pane.station_url = url
+                self._update_tab_title(self._active_pane)
+            self._connect_bbs(url)
+        else:
+            pane = self.add_connection_tab(url=url, name=name)
+            if pane is not None:
+                self._connect_pane(pane)
+        self.tabs.setCurrentIndex(0)
+
     def connect_site(self) -> None:
         site = self._site_from_form()
         err = sites.validate_site(site["name"], site["protocol"], site["host"], site["port"], site["path"], site["note"], site["user"])
@@ -257,18 +288,7 @@ class SitesMixin:
                 self.lbl_site_test.setText("已取消：Telnet 為明文傳輸。")
                 return
         url = sites.site_address(site)
-        if self.session.client.state is State.DISCONNECTED:
-            self.url_box.setEditText(url)
-            if getattr(self, "_active_pane", None) is not None:
-                self._active_pane.station_name = site["name"]
-                self._active_pane.station_url = url
-                self._update_tab_title(self._active_pane)
-            self._connect_bbs(url)
-        else:
-            pane = self.add_connection_tab(url=url, name=site["name"])
-            if pane is not None:
-                self._connect_pane(pane)
-        self.tabs.setCurrentIndex(0)
+        self._open_station(url, site["name"])
         if site["protocol"] == "telnet":
             self._notice(f"正在以 Telnet（明文）連線 {site['name']}：{url}；請勿在公用網路輸入重要密碼。")
         elif site["protocol"] == "ssh":

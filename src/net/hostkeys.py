@@ -158,6 +158,7 @@ def verify_host_key(host: str, port: int, prompt: Callable[[str, int, str, str, 
         return False, f"無法完成主機金鑰確認（{type(e).__name__}）。"
     if not accepted:
         return False, ("主機金鑰已變更，使用者拒絕連線。" if changed else "使用者拒絕新的 SSH 主機金鑰。")
+    records = store.load()                             # another tab may have accepted a key while this prompt was open
     records[ident] = {"key_type": key.key_type, "fingerprint": key.fingerprint, "line": key.line}
     store.save(records)
     store.write_known_hosts(records, known_hosts_path)

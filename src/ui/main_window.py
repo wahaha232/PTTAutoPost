@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import html
+import json
 import os
 import subprocess
 import sys
@@ -274,6 +275,7 @@ class MainWindow(DisguiseMixin, DraftsMixin, FeedsMixin, SettingsMixin, UpdateMi
             if self.chk_auto_update.isChecked():
                 QTimer.singleShot(5000, self._maybe_auto_check_updates)
         self._on_conn_state(self.session.client.state)
+        self._restore_open_stations()
         if self.db.get_setting("ui.disguise", "0") == "1":
             self.set_disguise(True, save=False)
 
@@ -628,6 +630,16 @@ class MainWindow(DisguiseMixin, DraftsMixin, FeedsMixin, SettingsMixin, UpdateMi
         st.addWidget(pane.lbl_login)
         st.addWidget(pane.lbl_proxy)
         st.addStretch(1)
+        pane.btn_history = QPushButton("端點歷史記錄")
+        pane.btn_history.setToolTip("最近連線成功的端點；選一個就直接連線（目前分頁已連線時會開新分頁）。")
+        history_menu = QMenu(pane.btn_history)
+        history_menu.aboutToShow.connect(lambda m=history_menu: self._fill_history_menu(m))
+        pane.btn_history.setMenu(history_menu)
+        pane.btn_bookmark = QPushButton("加入書籤")
+        pane.btn_bookmark.setToolTip("把這個分頁的站台收錄到「站台」書籤。")
+        pane.btn_bookmark.clicked.connect(lambda _c=False, p=pane: self.bookmark_pane(p))
+        st.addWidget(pane.btn_history)
+        st.addWidget(pane.btn_bookmark)
         cmd_outer.addLayout(st)
         lay.addWidget(cmd_frame)
         fam = self.db.get_setting("terminal.font", "")
@@ -1033,6 +1045,42 @@ class MainWindow(DisguiseMixin, DraftsMixin, FeedsMixin, SettingsMixin, UpdateMi
             self._fill_url_box(box.currentText(), box)
         self._sync_history_ui()
 
+    def _fill_history_menu(self, menu: QMenu) -> None:
+        menu.clear()
+        for url in self._conn_history:
+            menu.addAction(url).triggered.connect(lambda _c=False, u=url: self._open_station(u))
+        if self._conn_history:
+            menu.addSeparator()
+            menu.addAction("清除歷史記錄").triggered.connect(lambda _c=False: self._clear_conn_history())
+        else:
+            menu.addAction("尚無記錄（連線成功後會自動記住）").setEnabled(False)
+
+    def _save_open_stations(self) -> None:
+        """Remember the stations that are open right now (addresses only) for the next start."""
+        items = [{"url": p.session.client.url, "name": p.station_name if p.station_url == p.session.client.url else ""}
+                 for p in self._connection_panes if p.session.client.state is not State.DISCONNECTED]
+        self.db.set_setting(conn_history.OPEN_KEY, json.dumps(items, ensure_ascii=False))
+
+    def _restore_open_stations(self) -> None:
+        """Reopen the stations from the last run, one tab each; the login itself stays manual."""
+        items = conn_history.parse_open(self.db.get_setting(conn_history.OPEN_KEY, "[]"))
+        if not items:
+            return
+        first = self._connection_panes[0]
+        panes = [first] + [p for p in (self.add_connection_tab() for _ in items[1:]) if p is not None]
+        for pane, item in zip(panes, items):
+            pane.station_name, pane.station_url = item["name"], item["url"]
+            pane.url_box.setEditText(item["url"])
+            self._update_tab_title(pane)
+        self.connection_tabs.setCurrentIndex(0)
+        QTimer.singleShot(0, lambda: self._connect_restored(panes))        # after the window is on screen
+
+    def _connect_restored(self, panes: list["ConnectionTab"]) -> None:
+        config = self._proxy_config()
+        for pane in panes if config is not None else []:
+            if not pane.closed:
+                pane.session.connect_to(pane.station_url, config)
+
     def _clear_conn_history(self) -> None:
         self._conn_history = []
         self.db.set_setting(conn_history.SETTING_KEY, "[]")
@@ -1047,7 +1095,7 @@ class MainWindow(DisguiseMixin, DraftsMixin, FeedsMixin, SettingsMixin, UpdateMi
             self.btn_clear_history.setEnabled(n > 0)
             self.lbl_history.setText(f"目前記錄 {n} 筆（最多 {conn_history.MAX_ENTRIES} 筆）。" if n else "目前沒有連線紀錄。")
 
-    def _verify_ssh_host_key(self, host: str, port: int) -> tuple[bool, str]:
+    def _verify_ssh_host_key(self, host: str, port: int, scanned) -> tuple[bool, str]:
         """TOFU confirmation for the app's own known_hosts; never touches the user's ~/.ssh."""
         store = hostkeys.HostKeyStore(data_dir() / "ssh_host_keys.json")
         known_hosts = data_dir() / "ssh_known_hosts"
@@ -1073,7 +1121,12 @@ class MainWindow(DisguiseMixin, DraftsMixin, FeedsMixin, SettingsMixin, UpdateMi
             box.exec()
             return box.clickedButton() is accept
 
-        ok, reason = hostkeys.verify_host_key(host, port, prompt, store, known_hosts)
+        def scan(_host: str, _port: int):
+            if isinstance(scanned, Exception):
+                raise scanned
+            return scanned
+
+        ok, reason = hostkeys.verify_host_key(host, port, prompt, store, known_hosts, scan=scan)
         if not ok:
             self._notice(f"SSH 主機金鑰驗證失敗：{reason}")
         return ok, reason
@@ -3173,6 +3226,7 @@ class MainWindow(DisguiseMixin, DraftsMixin, FeedsMixin, SettingsMixin, UpdateMi
             e.ignore()
             return
         self._cancel_background_tasks()
+        self._save_open_stations()
         panes = getattr(self, "_connection_panes", [])
         for pane in panes:
             pane.term.cancel_paste()

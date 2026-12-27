@@ -7,6 +7,8 @@ from .net.client import endpoint_problem
 
 SETTING_KEY = "connect.history"
 MAX_ENTRIES = 10
+OPEN_KEY = "connect.open_stations"      # stations open when the program was closed
+MAX_OPEN = 9
 
 
 def _clean(urls) -> list[str]:
@@ -27,6 +29,16 @@ def parse(raw: str) -> list[str]:
 
 def dump(urls: list[str]) -> str:
     return json.dumps(_clean(urls), ensure_ascii=False)
+
+
+def parse_open(raw: str) -> list[dict]:
+    """Stations to reopen: [{url, name}] in tab order (the same station may appear twice); bad entries are dropped."""
+    try:
+        items = json.loads(raw or "[]")
+    except (ValueError, TypeError):
+        return []
+    return [{"url": i["url"], "name": str(i.get("name") or "")} for i in (items if isinstance(items, list) else [])
+            if isinstance(i, dict) and isinstance(i.get("url"), str) and endpoint_problem(i["url"]) is None][:MAX_OPEN]
 
 
 def add(urls: list[str], url: str) -> list[str]:

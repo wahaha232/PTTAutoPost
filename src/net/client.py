@@ -180,7 +180,7 @@ class PttClient(QObject):
         self.bytes_received = 0
         self._iac = IacFilter()
         self.proxy = ProxyConfig()
-        self.host_key_check = None                     # set by the UI: (host, port) -> (ok, reason)
+        self.host_key_check = None                     # set by the UI: (host, port, HostKey | HostKeyError) -> (ok, reason)
         self.ssh_known_hosts_path = None               # project-owned file, never the user's ~/.ssh
 
     @property
@@ -239,15 +239,14 @@ class PttClient(QObject):
         else:
             transport = WebSocketTransport(self, url, origin_for(url), qt_proxy, QWebSocket)
         self._transport = transport
+        transport.connecting.connect(self._on_transport_connecting)
         transport.opened.connect(self._on_transport_opened)
         transport.data.connect(self._on_transport_data)
         transport.errorOccurred.connect(self._on_transport_error)
         transport.closed.connect(self._on_transport_closed)
         self._set_state(State.CONNECTING)
         log.info("connecting to %s", url)
-        transport.open()                     # SSH may wait for the host-key confirmation dialog
-        if self._transport is transport and self.state is State.CONNECTING:
-            self._timer.start(self._connect_timeout_ms)
+        transport.open()
 
     def close(self) -> None:
         """Drop the socket and report DISCONNECTED immediately.
@@ -280,6 +279,11 @@ class PttClient(QObject):
         return True
 
     # ----------------------------------------------------------------- slots
+    def _on_transport_connecting(self) -> None:
+        """SSH emits this after the host-key check, so a dialog waiting for the user never times out."""
+        if self.sender() is self._transport and self.state is State.CONNECTING:
+            self._timer.start(self._connect_timeout_ms)
+
     def _on_transport_opened(self) -> None:
         if self.sender() is not self._transport:
             return

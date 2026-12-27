@@ -1,5 +1,5 @@
 """Single source of truth for the application version (bump it on every delivered change)."""
-__version__ = "0.8.46"
+__version__ = "0.8.47"
 BUILD_DATE = "2026/12/27"
 APP_NAME = "PTT AutoPost"
 
@@ -15,6 +15,16 @@ SPONSOR_MESSAGE = (
 # newest first; tests/test_version.py enforces: CHANGELOG[0] == (__version__, BUILD_DATE)
 # Only recent versions are kept here; older history: git log / GitHub Releases.
 CHANGELOG = [
+    ("0.8.47", "2026/12/27", [
+        "Connecting no longer freezes the window: the SSH host-key scan runs in the background, and the terminal "
+        "repaints only the rows that changed. Also fixes a crash when a failed WSS connection switched to SSH "
+        "and the host-key question appeared.",
+        "Drafts page: \"每小時自動更新來源\" switch and \"立即更新來源\" button for the news sources.",
+        "Terminal page: \"加入書籤\" saves the current station to the bookmarks, and \"端點歷史記錄\" lists the "
+        "recently connected endpoints for one-click connection.",
+        "Stations that are open when the program closes are reopened and reconnected on the next start "
+        "(login stays manual; accounts and passwords are never stored).",
+    ]),
     ("0.8.46", "2026/12/27", [
         "New Settings page \"新聞抓取\": reads RSS/Atom sources on a schedule (off by default) or on demand and "
         "saves news matching your keywords as drafts, with a per-source default board. Fetched news is never "

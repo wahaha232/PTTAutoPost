@@ -9,6 +9,7 @@ import re
 import socket
 import enum
 from dataclasses import dataclass
+from urllib.parse import urlparse
 
 PROTOCOLS = ("wss", "telnet", "ssh")
 PROTOCOL_LABELS = {"wss": "WSS（加密）", "telnet": "Telnet（明文）", "ssh": "SSH（加密）"}
@@ -123,6 +124,15 @@ def normalize_site(site: dict) -> dict:
             "host": str(site.get("host", "")).strip(), "port": _port(site.get("port")),
             "path": str(site.get("path", "")).strip(), "note": str(site.get("note", "")).strip(),
             "user": str(site.get("user", "")).strip()}
+
+
+def site_from_url(url: str, name: str) -> dict:
+    """Bookmark for a connected endpoint; validate_site() decides whether it is acceptable."""
+    p = urlparse(url)
+    default_port = {"wss": 443, "telnet": 23, "ssh": 22}.get(p.scheme, 0)
+    return normalize_site({"name": name[:60], "protocol": p.scheme, "host": p.hostname or "",
+                           "port": p.port or default_port, "path": p.path if p.scheme == "wss" else "",
+                           "user": p.username or ""})
 
 
 def check_site_detailed(site: dict, timeout: float = 5) -> SiteCheck:

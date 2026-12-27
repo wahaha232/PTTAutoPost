@@ -5,6 +5,7 @@ Mixed into MainWindow.
 from __future__ import annotations
 
 import json
+from datetime import datetime
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
@@ -26,7 +27,7 @@ from ..logging_setup import get_logger
 from ..version import APP_NAME
 from . import icons
 from .tasks import FeedTask
-from .widgets import SectionCard, note_label
+from .widgets import SectionCard, note_label, set_checked_silent
 
 log = get_logger("ui.feeds")
 FIRST_CHECK_MS = 10_000            # after start-up / enabling
@@ -41,7 +42,7 @@ class FeedsMixin:
         self.feeds_minutes = QSpinBox()
         self.feeds_minutes.setRange(10, 1440)
         self.feeds_minutes.setSuffix(" 分鐘")
-        self.feeds_minutes.setValue(self._read_int_setting(self.db.get_setting("feeds.minutes", ""), 30, 10, 1440))
+        self.feeds_minutes.setValue(self._read_int_setting(self.db.get_setting("feeds.minutes", ""), 60, 10, 1440))
         self.feeds_limit = QSpinBox()
         self.feeds_limit.setRange(1, 20)
         self.feeds_limit.setSuffix(" 篇")
@@ -94,9 +95,29 @@ class FeedsMixin:
         self.chk_feeds.toggled.connect(self._feed_schedule_changed)
         self.feeds_minutes.valueChanged.connect(lambda _v: self._feed_schedule_changed())
         self.feeds_limit.valueChanged.connect(lambda v: self.db.set_setting("feeds.limit", str(v)))
+        self.btn_draft_feeds.clicked.connect(lambda: self.fetch_feeds())      # the Drafts page offers the same two controls
+        self.chk_draft_feeds.toggled.connect(self._hourly_toggled)
+        self._sync_draft_feeds()
         if self.chk_feeds.isChecked():
             self._feed_timer.start(FIRST_CHECK_MS)
         return card
+
+    def _hourly_toggled(self, on: bool) -> None:
+        if on:
+            self.feeds_minutes.setValue(60)
+        self.chk_feeds.setChecked(on)
+
+    def _sync_draft_feeds(self) -> None:
+        minutes = self.feeds_minutes.value()
+        self.chk_draft_feeds.setText("每小時自動更新來源" if minutes == 60 or not self.chk_feeds.isChecked()
+                                     else f"每 {minutes} 分鐘自動更新來源")
+        set_checked_silent(self.chk_draft_feeds, self.chk_feeds.isChecked())
+
+    def _feed_status(self, text: str, running: bool) -> None:
+        for button in (self.btn_feeds_now, self.btn_draft_feeds):
+            button.setEnabled(not running)
+        for label in (self.lbl_feeds, self.lbl_draft_feeds):
+            label.setText(text)
 
     # ---------------------------------------------------------------- sources
     def _add_feed_row(self, url: str = "", keywords: str = "", board: str = "") -> None:
@@ -131,6 +152,7 @@ class FeedsMixin:
         on = self.chk_feeds.isChecked()
         self.db.set_setting("feeds.enabled", "1" if on else "0")
         self.db.set_setting("feeds.minutes", str(self.feeds_minutes.value()))
+        self._sync_draft_feeds()
         if on:
             self._feed_timer.start(FIRST_CHECK_MS)
         else:
@@ -151,8 +173,7 @@ class FeedsMixin:
             return
         skip = self.db.known_article_urls() | {u for u, n in self._feed_failures.items() if n >= MAX_FAILURES}
         self._feed_saved = 0
-        self.btn_feeds_now.setEnabled(False)
-        self.lbl_feeds.setText("抓取中…（背景執行，可繼續操作）")
+        self._feed_status("抓取中…（背景執行，可繼續操作）", running=True)
         self._start_task("_feed_task", FeedTask(sources, skip, self.feeds_limit.value()),
                          progress=self._feed_article, done=lambda errors, failed: self._feeds_done(errors, failed, manual))
 
@@ -166,11 +187,10 @@ class FeedsMixin:
 
     def _feeds_done(self, errors: list[str], failed: list[str], manual: bool) -> None:
         self._feed_task = None
-        self.btn_feeds_now.setEnabled(True)
         for link in failed:
             self._feed_failures[link] = self._feed_failures.get(link, 0) + 1
         text = f"新增 {self._feed_saved} 篇新聞草稿" + (f"，{len(failed)} 篇抓取失敗" if failed else "") + "。"
-        self.lbl_feeds.setText("\n".join([text, *errors]))
+        self._feed_status("\n".join([f"{datetime.now():%H:%M} {text}", *errors]), running=False)
         if self._feed_saved:
             self._reload_drafts_keep_selection()
         if self._feed_saved and not self._disguise and self._tray is not None and self._tray.isVisible() and not self.isActiveWindow():

@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
+    QCheckBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -24,7 +25,7 @@ from PySide6.QtWidgets import (
 from .. import compose
 from ..errors import ToolError
 from . import icons
-from .widgets import SectionCard, set_checked_silent
+from .widgets import SectionCard, note_label, set_checked_silent
 
 _STATE_LABELS = {
     "none": ("草稿", "muted"),
@@ -74,6 +75,16 @@ class DraftsMixin:
         row.addWidget(self.btn_open)
         row.addWidget(self.btn_delete)
         self._drafts_header_card.body_layout.addLayout(row)
+        feed_row = QHBoxLayout()
+        feed_row.setSpacing(8)
+        self.chk_draft_feeds = QCheckBox("每小時自動更新來源")
+        self.chk_draft_feeds.setToolTip("程式開著或縮到系統匣時，每小時抓一次新聞存成草稿；來源與關鍵字在「設定 → 新聞抓取」。")
+        self.btn_draft_feeds = QPushButton("立即更新來源")
+        self.lbl_draft_feeds = note_label("")
+        feed_row.addWidget(self.chk_draft_feeds)
+        feed_row.addWidget(self.btn_draft_feeds)
+        feed_row.addWidget(self.lbl_draft_feeds, 1)
+        self._drafts_header_card.body_layout.addLayout(feed_row)
         lay.addWidget(self._drafts_header_card)
 
         splitter = QSplitter(Qt.Orientation.Horizontal, w)

@@ -236,8 +236,8 @@ def test_ssh_quotes_the_project_known_hosts_path_with_spaces(monkeypatch):
     monkeypatch.setattr(T.shutil, "which", lambda _name: "ssh.exe")
     path = r"D:\VS CODE\PTTAutoPost\data\ssh_known_hosts"
     t = T.SshTransport(None, "ptt.cc", "bbs", 22, 10000,
-                       host_key_check=lambda _h, _p: (True, ""), known_hosts_path=path)
-    t.open()
+                       host_key_check=lambda _h, _p, _k: (True, ""), known_hosts_path=path)
+    t.hostKeyScanned.emit(object())
     assert fake.start_args is not None
     assert "-F" in fake.start_args[1] and "none" in fake.start_args[1]
     assert "GlobalKnownHostsFile=none" in fake.start_args[1]
@@ -257,12 +257,12 @@ def test_ssh_open_stops_when_the_host_key_check_closed_it(monkeypatch):
     monkeypatch.setattr(T.shutil, "which", lambda _name: "ssh.exe")
     holder = {}
 
-    def check(_host, _port):
+    def check(_host, _port, _scanned):
         holder["t"].close()                    # timeout / user cancellation during the dialog
         return True, ""
 
     t = T.SshTransport(None, "ptt.cc", "bbs", 22, 10000, host_key_check=check,
                        known_hosts_path=r"C:\tmp\known_hosts")
     holder["t"] = t
-    t.open()
+    t.hostKeyScanned.emit(object())
     assert fake.start_args is None
