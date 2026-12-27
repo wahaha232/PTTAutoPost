@@ -92,7 +92,8 @@ class FeedTask(BackgroundTask):
         self.signals.done.emit(errors, failed)
 
     def _one_source(self, src: dict, failed: list[str]) -> None:
-        items = feeds.parse_feed(fetch(src["url"], cancel=self._cancel, feed=True).html)
+        page = fetch(src["url"], cancel=self._cancel, feed=True)
+        items = feeds.parse_feed(page.html, page.final_url)
         new = [i for i in items if i.link not in self.skip and feeds.matches(i, src["keywords"])]
         for item in new[:self.limit]:
             if item.link in self.skip:                       # listed twice in the same feed

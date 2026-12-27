@@ -1461,6 +1461,10 @@ class MainWindow(DisguiseMixin, DraftsMixin, FeedsMixin, SettingsMixin, UpdateMi
         start = urls.index(url) if url in urls else 0
         self._image_viewer.show_images(urls, strict=False, referer=None, start=start)
 
+    def _anti_idle_toggled(self, on: bool) -> None:
+        PttSession.anti_idle = on
+        self.db.set_setting("connect.anti_idle", "1" if on else "0")
+
     def _push_merge_toggled(self, on: bool) -> None:
         self.term.push_merge = bool(on)
         self.db.set_setting("terminal.push_merge", "1" if on else "0")

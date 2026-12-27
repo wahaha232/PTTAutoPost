@@ -1,5 +1,5 @@
 """Single source of truth for the application version (bump it on every delivered change)."""
-__version__ = "0.8.47"
+__version__ = "0.8.48"
 BUILD_DATE = "2026/12/27"
 APP_NAME = "PTT AutoPost"
 
@@ -15,6 +15,13 @@ SPONSOR_MESSAGE = (
 # newest first; tests/test_version.py enforces: CHANGELOG[0] == (__version__, BUILD_DATE)
 # Only recent versions are kept here; older history: git log / GitHub Releases.
 CHANGELOG = [
+    ("0.8.48", "2026/12/27", [
+        "Anti-idle (Settings > 連線與代理, on by default): after about 3 minutes without input the program asks the "
+        "station to redraw the screen (Ctrl-L) so an idle connection is not dropped. It never moves the cursor, "
+        "types text, or runs before your first key or during automatic typing.",
+        "Built-in news sources are now football only, from eight Taiwanese media. Sources you edited yourself are kept.",
+        "News sources can also be a news sitemap or a headline list page, and a keyword starting with \"-\" excludes news.",
+    ]),
     ("0.8.47", "2026/12/27", [
         "Connecting no longer freezes the window: the SSH host-key scan runs in the background, and the terminal "
         "repaints only the rows that changed. Also fixes a crash when a failed WSS connection switched to SSH "

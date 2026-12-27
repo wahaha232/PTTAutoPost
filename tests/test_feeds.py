@@ -69,6 +69,26 @@ def test_parse_rss_and_atom_and_skip_items_without_a_link():
     assert [i.link for i in atom] == ["https://a.test/2"]
 
 
+def test_news_sitemap_uses_the_article_link_and_news_title():
+    ns = "xmlns='http://www.sitemaps.org/schemas/sitemap/0.9' xmlns:news='urn:n' xmlns:image='urn:i'"
+    items = feeds.parse_feed(f"<?xml version='1.0'?><urlset {ns}><url><loc>https://a.test/9</loc><news:news><news:publication><news:name>報</news:name>"
+                             "</news:publication><news:title>足球》甲</news:title></news:news><image:image><image:loc>https://a.test/x.png</image:loc>"
+                             "<image:title>圖說</image:title></image:image></url></urlset>")
+    assert [(i.title, i.link) for i in items] == [("足球》甲", "https://a.test/9")]
+
+
+def test_list_page_headlines_become_items():
+    page = ("<!DOCTYPE html><html><body><a href='/nav'>選單</a><h3><a href='/n/1?utm_source=x'>足球》<b>甲</b></a></h3>"
+            "<h3><a href='//b.test/2'>乙</a></h3><h4><a href='/n/1'>重複</a></h4><h3><a href='javascript:;'>無</a></h3></body></html>")
+    assert [(i.title, i.link) for i in feeds.parse_feed(page, "https://a.test/sports/")] == [
+        ("足球》甲", "https://a.test/n/1"), ("乙", "https://b.test/2")]
+
+
+def test_keywords_ignore_the_tail_of_a_full_text_summary():
+    assert not feeds.matches(feeds.Item("NBA》甲", "https://a.test/1", "籃球" * 200 + "足球"), "足球")
+    assert feeds.matches(feeds.Item("甲", "https://a.test/1", " \n" * 300 + "足球"), "足球")
+
+
 @pytest.mark.parametrize("text", ["", "<html><body>hi</body></html>", "not xml"])
 def test_non_feed_is_reported(text):
     with pytest.raises(FetchError):
@@ -87,6 +107,13 @@ def test_keyword_match_is_any_word_case_insensitive_and_empty_means_all():
     item = feeds.Item("Chelsea win again", "https://a.test/1", "Cole Palmer 進球")
     assert feeds.matches(item, "") and feeds.matches(item, "兵工廠, CHELSEA") and feeds.matches(item, "cole palmer")
     assert not feeds.matches(item, "兵工廠、利物浦")
+    assert not feeds.matches(item, "chelsea,-進球") and not feeds.matches(item, "-進球") and feeds.matches(item, "-籃球")
+
+
+@pytest.mark.parametrize("title, wanted", [("英超》曼城客場贏球", True), ("中華女足晉級", True), ("NFL美式足球季後賽", False),
+                                           ("比賽中超過三萬人進場", False), ("人手不足協助有限", False), ("中職總冠軍賽", False)])
+def test_default_keywords_keep_only_football(title, wanted):
+    assert feeds.matches(feeds.Item(title, "https://a.test/1", ""), feeds.FOOTBALL) is wanted
 
 
 def test_fetch_saves_matching_news_once_even_after_the_draft_is_deleted(win, server):  # noqa: F811

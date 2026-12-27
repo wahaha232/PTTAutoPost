@@ -41,12 +41,17 @@ _ANSWERS = {
 SETTLE_MS = 150
 LOGIN_TIMEOUT_MS = 45000
 MAX_ACTIONS = 8
+ANTI_IDLE_MS = 180_000
+# Ctrl-L (redraw), twice: PTT only counts two keys within 3 s as activity, and handles Ctrl-L before any
+# menu or editor sees it. Arrow keys / Esc, as other clients send, would move the cursor or leave a menu.
+ANTI_IDLE_KEYS = b"\x0c\x0c"
 
 
 class PttSession(QObject):
     screenChanged = Signal()
     loginChanged = Signal(object)    # Login
     notice = Signal(str)             # user-facing message (errors, hints)
+    anti_idle = True                 # one user setting for every connection: set on the class
 
     def __init__(self, parent=None, client: PttClient | None = None):
         super().__init__(parent)
@@ -67,6 +72,10 @@ class PttSession(QObject):
         self._deadline = QTimer(self)
         self._deadline.setSingleShot(True)
         self._deadline.timeout.connect(self._login_timeout)
+        self._idle_sent = 0                  # client.bytes_sent at the previous anti-idle check
+        self._idle = QTimer(self)
+        self._idle.setInterval(ANTI_IDLE_MS)
+        self._idle.timeout.connect(self._keep_active)
         self.client.dataReceived.connect(self._on_data)
         self.client.stateChanged.connect(self._on_state)
         self.client.failed.connect(self.notice)
@@ -119,9 +128,20 @@ class PttSession(QObject):
     # ----------------------------------------------------------------- internals
     def _on_state(self, st: State) -> None:
         if st is State.DISCONNECTED:
+            self._idle.stop()
             self._reset_login()
         elif st is State.CONNECTED:
+            self._idle_sent = 0
+            self._idle.start()
             self._set_login(Login.AT_LOGIN)
+
+    def _keep_active(self) -> None:
+        """Nothing sent since the last check: redraw the screen. Never before the user's first key or during a send."""
+        sent = self.client.bytes_sent
+        if (self.anti_idle and sent and sent == self._idle_sent
+                and self._creds is None and self.send_lock.owner() is None):
+            self.client.send(ANTI_IDLE_KEYS)
+        self._idle_sent = self.client.bytes_sent
 
     def _reset_login(self) -> None:
         self._creds = None

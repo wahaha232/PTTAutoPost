@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 
 from ..links import validate_http_url
 from ..net.proxy import KINDS
+from ..net.session import PttSession
 from ..version import SPONSOR_TEXT, SPONSOR_URL, __version__
 from . import icons, mouse_map, theme
 from .widgets import SectionCard, note_label, set_combo_data
@@ -294,6 +295,15 @@ class SettingsMixin:
         pf.addRow("", note_label("文章擷取、更新、圖片下載與上傳仍直連；變更於下次連線生效。"))
         card_proxy.body_layout.addLayout(pf)
 
+        card_idle = SectionCard("防閒置", "避免太久沒操作被站台踢出。", icons.LINK)
+        self.chk_anti_idle = QCheckBox("連線閒置約 3 分鐘時，自動送出「重畫畫面」（Ctrl-L）")
+        self.chk_anti_idle.setChecked(self.db.get_setting("connect.anti_idle", "1") == "1")
+        PttSession.anti_idle = self.chk_anti_idle.isChecked()
+        self.chk_anti_idle.toggled.connect(self._anti_idle_toggled)
+        card_idle.body_layout.addWidget(self.chk_anti_idle)
+        card_idle.body_layout.addWidget(note_label(
+            "只重畫目前畫面，不會移動游標、輸入文字或送出文章。連線後還沒按過任何鍵、或正在自動輸入／貼上時不會送。"))
+
         card_history = SectionCard("連線紀錄", "只記錄連線成功過的端點位址，不記錄帳號密碼。", icons.LINK)
         hl = QHBoxLayout()
         self.lbl_history = note_label("")
@@ -305,6 +315,7 @@ class SettingsMixin:
         card_history.body_layout.addLayout(hl)
         make_category("連線與代理", icons.NETWORK, [
             (card_proxy, "連線 代理 跳板 vpn socks proxy"),
+            (card_idle, "防閒置 閒置 踢出 斷線 保持連線 idle"),
             (card_history, "連線紀錄 歷史 端點 history"),
         ])
 

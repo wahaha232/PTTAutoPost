@@ -49,7 +49,7 @@ class FeedsMixin:
         self.feeds_limit.setValue(self._read_int_setting(self.db.get_setting("feeds.limit", ""), 5, 1, 20))
 
         self.feeds_table = QTableWidget(0, 3)
-        self.feeds_table.setHorizontalHeaderLabels(["RSS 網址", "關鍵字（用逗號分隔）", "預設看板"])
+        self.feeds_table.setHorizontalHeaderLabels(["RSS 或新聞清單網址", "關鍵字（用逗號分隔）", "預設看板"])
         self.feeds_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.feeds_table.setColumnWidth(1, 180)
         self.feeds_table.verticalHeader().setVisible(False)
@@ -80,7 +80,7 @@ class FeedsMixin:
         card.body_layout.addLayout(buttons)
         card.body_layout.addWidget(self.lbl_feeds)
         card.body_layout.addWidget(note_label(
-            "標題或摘要含任一關鍵字就會抓；關鍵字留空＝全部都抓。抓過的新聞不會重複抓，刪掉草稿也不會再抓回來。"
+            "標題或摘要含任一關鍵字就會抓；關鍵字留空＝全部都抓；前面加「-」＝排除（例如 -美式足球）。抓過的新聞不會重複抓，刪掉草稿也不會再抓回來。"
             "轉貼前請自行確認內容與看板規定。"))
 
         self._feed_task = None
